@@ -8,3 +8,7 @@ __pycache__/
 venv/
 .idea/
 .vscode/
+# Environment variables
+.env
+.env.*
+!.env.example
