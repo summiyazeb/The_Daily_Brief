@@ -4,12 +4,13 @@ from collections import Counter
 from datetime import datetime, timezone
 import requests
 from dotenv import load_dotenv
-from google import genai
+from groq import Groq
 
 load_dotenv()
 
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
 NOISE_PREFIXES = (
     "chore:", "style:", "docs:", "ci:", "build:", "lint:", "format:", "merge "
@@ -33,7 +34,15 @@ def is_meaningful_commit(commit_item: dict) -> bool:
         return False
 
     author_login = (commit_item.get("author") or {}).get("login", "").lower()
-    if "[bot]" in author_login or author_login in {"dependabot", "renovate"}:
+    commit_author_name = (
+        commit_item.get("commit", {}).get("author", {}).get("name", "").lower()
+    )
+    if (
+        "[bot]" in author_login
+        or "[bot]" in commit_author_name
+        or author_login in {"dependabot", "renovate", "github-actions"}
+        or commit_author_name in {"dependabot", "renovate", "github-actions"}
+    ):
         return False
 
     msg = commit_item["commit"]["message"].strip()
@@ -54,8 +63,8 @@ def is_meaningful_commit(commit_item: dict) -> bool:
 
 
 def _generate_ai_summary(repo_name: str, meaningful_commits: list[dict], contributors: list[dict]) -> str:
-    """Uses Gemini to summarize meaningful changes (replaces AiSummaryService.java)."""
-    if not GEMINI_API_KEY or not meaningful_commits:
+    """Uses Groq to summarize meaningful changes."""
+    if not GROQ_API_KEY or not meaningful_commits:
         return "No AI summary available."
 
     commit_lines = "\n".join(
@@ -65,24 +74,26 @@ def _generate_ai_summary(repo_name: str, meaningful_commits: list[dict], contrib
     top_contribs = ", ".join(f"{c['username']} ({c['contributions']})" for c in contributors[:5])
 
     prompt = (
-        f"Summarize the recent engineering progress for repository '{repo_name}' in 3 concise bullet points. "
+        f"Summarize the recent engineering progress for repository '{repo_name}' in exactly 3 concise bullet points. "
+        f"Start each line with '• ' and include no intro or outro text. "
         f"Focus only on meaningful feature additions, bug fixes, and architectural changes.\n\n"
         f"Top contributors: {top_contribs}\n"
         f"Recent meaningful commits:\n{commit_lines}"
     )
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
+    client = Groq(api_key=GROQ_API_KEY)
+    response = client.chat.completions.create(
+        model=GROQ_MODEL,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.3,
     )
-    return response.text.strip()
-
+    return response.choices[0].message.content.strip()
 
 def analyze_repository(owner: str, repo: str, include_ai: bool = True) -> dict:
     """Fetches repo stats, filters meaningful commits, computes insights, and generates AI summary."""
     headers = _github_headers()
-    base_url = f"https://api.github.com/repos/{owner}/{repo}"
+    repo_full_name = f"{owner}/{repo}"
+    base_url = f"https://api.github.com/repos/{repo_full_name}"
 
     # 1. Fetch repository metadata, recent commits, and contributors
     repo_resp = requests.get(base_url, headers=headers, timeout=15)
@@ -100,7 +111,7 @@ def analyze_repository(owner: str, repo: str, include_ai: bool = True) -> dict:
     ]
 
     # 2. Filter meaningful commits into unified dashboard event format
-    meaningful_events = []
+    feed = []
     author_counter = Counter()
 
     for item in raw_commits:
@@ -111,43 +122,49 @@ def analyze_repository(owner: str, repo: str, include_ai: bool = True) -> dict:
         author_name = commit_data["author"]["name"]
         author_counter[author_name] += 1
         msg = commit_data["message"].strip()
+        commit_url = item["html_url"]
 
-        meaningful_events.append({
+        feed.append({
+            "event_id": commit_url,
             "source": "git",
-            "repo": f"{owner}/{repo}",
+            "repo": repo_full_name,
             "actor": author_name,
             "timestamp": commit_data["author"]["date"],
             "title": msg.splitlines()[0].strip(),
             "details": msg,
-            "url": item["html_url"],
+            "url": commit_url,
         })
 
     # 3. Compute analytics (replaces RepositoryAnalyzer.java)
-    total_meaningful = len(meaningful_events)
+    total_meaningful = len(feed)
     dominant_author, dominant_count = author_counter.most_common(1)[0] if author_counter else ("None", 0)
     bus_driver_risk = (dominant_count / total_meaningful > 0.7) if total_meaningful > 0 else False
 
+    now_utc = datetime.now(timezone.utc)
     pushed_at = repo_info.get("pushed_at")
     days_since_push = 999
     if pushed_at:
         last_push_dt = datetime.fromisoformat(pushed_at.replace("Z", "+00:00"))
-        days_since_push = (datetime.now(timezone.utc) - last_push_dt).days
+        days_since_push = (now_utc - last_push_dt).days
 
     health = "ACTIVE" if days_since_push <= 14 else ("MODERATE" if days_since_push <= 60 else "INACTIVE")
 
     # 4. Generate Gemini AI summary
-    ai_summary = _generate_ai_summary(f"{owner}/{repo}", meaningful_events, contributors) if include_ai else ""
+    ai_summary = _generate_ai_summary(repo_full_name, feed, contributors) if include_ai else ""
 
     return {
-        "repo": f"{owner}/{repo}",
-        "stars": repo_info.get("stargazers_count", 0),
-        "forks": repo_info.get("forks_count", 0),
-        "health": health,
-        "dominant_contributor": dominant_author,
-        "bus_driver_risk": bus_driver_risk,
-        "total_raw_commits_checked": len(raw_commits),
-        "meaningful_commits_count": total_meaningful,
-        "contributors": contributors,
-        "ai_summary": ai_summary,
-        "events": meaningful_events,
+        "git_insights": {
+            "repo": repo_full_name,
+            "stars": repo_info.get("stargazers_count", 0),
+            "forks": repo_info.get("forks_count", 0),
+            "health": health,
+            "dominant_contributor": dominant_author,
+            "bus_driver_risk": bus_driver_risk,
+            "total_raw_commits_checked": len(raw_commits),
+            "meaningful_commits_count": total_meaningful,
+            "contributors": contributors,
+            "ai_summary": ai_summary,
+            "last_synced_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        },
+        "feed": feed,
     }
