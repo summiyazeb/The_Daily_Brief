@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The Daily Brief — CEO Dashboard Prototype</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { background-color: #0b1120; color: #f8fafc; font-family: Inter, system-ui, sans-serif; }
+    .card { background-color: #131c31; border: 1px solid #24324d; border-radius: 0.75rem; }
+  </style>
+</head>
+<body class="min-h-screen p-6 md:p-10">
+  <div class="max-w-6xl mx-auto space-y-6">
+
+    <!-- Header & Dual Dropdown Controls (Project + Timeframe/Specific Date) -->
+    <header class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-800 pb-6">
+      <div>
+        <div class="flex items-center gap-2.5">
+          <span class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+          <h1 class="text-2xl font-bold tracking-tight">The Daily Brief</h1>
+          <span class="text-xs font-medium px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">Executive View</span>
+        </div>
+        <p class="text-slate-400 text-sm mt-1">Synthesized engineering progress, key decisions, and open risks</p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <!-- 1. Project Dropdown (Maps to st.selectbox in Streamlit) -->
+        <div class="flex items-center gap-2 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2">
+          <label for="project-select" class="text-xs uppercase tracking-wider text-slate-400">Project:</label>
+          <select id="project-select" onchange="updateDashboard()" class="bg-transparent text-sm font-medium text-white focus:outline-none cursor-pointer">
+            <option value="ALL" class="bg-slate-900">All Active Projects</option>
+            <option value="Core API" class="bg-slate-900">Core API</option>
+            <option value="Auth & SSO" class="bg-slate-900">Auth &amp; SSO</option>
+            <option value="Mobile App" class="bg-slate-900">Mobile App</option>
+          </select>
+        </div>
+
+        <!-- 2. Timeframe & Specific-Day Dropdown (Defaults to Last 7 Days) -->
+        <div class="flex items-center gap-2 bg-slate-900 border border-indigo-500/50 rounded-lg px-3 py-2">
+          <label for="timeframe-select" class="text-xs uppercase tracking-wider text-indigo-400">Period:</label>
+          <select id="timeframe-select" onchange="updateDashboard()" class="bg-transparent text-sm font-medium text-white focus:outline-none cursor-pointer">
+            <optgroup label="Rolling Windows" class="bg-slate-900 text-slate-400">
+              <option value="7d" selected class="bg-slate-900 text-white">Last 7 Days</option>
+              <option value="3d" class="bg-slate-900 text-white">Last 3 Days</option>
+            </optgroup>
+            <optgroup label="Specific Daily Briefs" class="bg-slate-900 text-slate-400">
+              <option value="Dec 8" class="bg-slate-900 text-white">Dec 8 (Today)</option>
+              <option value="Dec 7" class="bg-slate-900 text-white">Dec 7 (Yesterday)</option>
+              <option value="Dec 6" class="bg-slate-900 text-white">Dec 6</option>
+              <option value="Dec 5" class="bg-slate-900 text-white">Dec 5</option>
+              <option value="Dec 4" class="bg-slate-900 text-white">Dec 4</option>
+              <option value="Dec 3" class="bg-slate-900 text-white">Dec 3</option>
+              <option value="Dec 2" class="bg-slate-900 text-white">Dec 2</option>
+            </optgroup>
+          </select>
+        </div>
+      </div>
+    </header>
+
+    <!-- KPI Row -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="card p-4">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Total Signal Events</p>
+        <div class="flex items-baseline justify-between mt-2">
+          <h2 id="kpi-total" class="text-3xl font-bold text-white">0</h2>
+          <span class="text-xs text-slate-400">GitHub + Slack</span>
+        </div>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Active Projects</p>
+        <div class="flex items-baseline justify-between mt-2">
+          <h2 id="kpi-projects" class="text-3xl font-bold text-indigo-400">3</h2>
+          <span id="kpi-top-project" class="text-xs text-slate-300 truncate max-w-[140px]">Lead: Core API</span>
+        </div>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Key Decisions Logged</p>
+        <div class="flex items-baseline justify-between mt-2">
+          <h2 id="kpi-decisions" class="text-3xl font-bold text-emerald-400">0</h2>
+          <span class="text-xs text-emerald-300/80">High confidence</span>
+        </div>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Open Blockers &amp; Risks</p>
+        <div class="flex items-baseline justify-between mt-2">
+          <h2 id="kpi-blockers" class="text-3xl font-bold text-rose-400">0</h2>
+          <span class="text-xs text-rose-300/80">Requires attention</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Executive Summary Banner (daily_brief.summary) -->
+    <section class="card p-5 border-l-4 border-l-indigo-500">
+      <div class="flex items-center justify-between mb-1.5">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-indigo-400">Executive Summary</h3>
+        <span id="summary-scope" class="text-xs text-slate-400">All Active Projects • Last 7 Days</span>
+      </div>
+      <p id="digest-text" class="text-slate-200 text-sm leading-relaxed"></p>
+    </section>
+
+    <!-- Charts Row: Project-Grouped Activity & Interactive Project Donut -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div class="card p-5 lg:col-span-2">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h3 class="font-semibold text-slate-100">Daily Momentum by Project</h3>
+            <p id="bar-subtitle" class="text-xs text-slate-400">Click any day bar to inspect that day's brief</p>
+          </div>
+        </div>
+        <div class="h-64">
+          <canvas id="projectBarChart"></canvas>
+        </div>
+      </div>
+
+      <div class="card p-5 flex flex-col justify-between">
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <h3 class="font-semibold text-slate-100">Bandwidth Split</h3>
+            <span class="text-[11px] text-indigo-400">Click slice to filter</span>
+          </div>
+          <p class="text-xs text-slate-400 mb-3">Share of total project activity</p>
+        </div>
+        <div class="h-56 flex items-center justify-center">
+          <canvas id="projectDonutChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Section: AI Briefing Narratives + Decisions & Blockers -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="card p-5 lg:col-span-7">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h3 class="font-semibold text-slate-100">Synthesized Progress Briefings</h3>
+            <p class="text-xs text-slate-400">AI-distilled milestones from daily_brief &amp; briefing_item</p>
+          </div>
+        </div>
+        <div id="briefing-list" class="space-y-3"></div>
+      </div>
+
+      <div class="space-y-6 lg:col-span-5">
+        <div class="card p-5 border-t-2 border-t-rose-500/70">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-semibold text-rose-300 text-sm uppercase tracking-wider">Open Blockers &amp; Risks</h3>
+            <span class="text-xs text-slate-400">Status: Open</span>
+          </div>
+          <div id="blocker-list" class="space-y-2.5"></div>
+        </div>
+
+        <div class="card p-5 border-t-2 border-t-emerald-500/70">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-semibold text-emerald-300 text-sm uppercase tracking-wider">Key Decisions</h3>
+            <span class="text-xs text-slate-400">From Slack insights</span>
+          </div>
+          <div id="decision-list" class="space-y-2.5"></div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    let barChart, donutChart;
+
+    const projectColors = {
+      'Core API': '#6366f1',
+      'Auth & SSO': '#10b981',
+      'Mobile App': '#f59e0b'
+    };
+
+    const allDates = ['Dec 2', 'Dec 3', 'Dec 4', 'Dec 5', 'Dec 6', 'Dec 7', 'Dec 8'];
+
+    // Daily activity series across the 7-day window
+    const dailySeries = {
+      'Core API':   [7, 9, 12, 10, 8, 11, 9],
+      'Auth & SSO': [5, 7, 6,  8,  6, 4,  5],
+      'Mobile App': [3, 4, 5,  4,  4, 5,  3]
+    };
+
+    // Executive summaries keyed by timeframe or specific date + project
+    const dailySummaries = {
+      '7d': {
+        'ALL': 'Across the last 7 days, the team recorded 135 high-signal events across 3 active projects. Core API accounted for 49% of total momentum, delivering the automated daily_brief pipeline and noise-filtering engine.',
+        'Core API': '7-Day Core API Recap: Built the end-to-end daily_brief generator, confidence scoring for Slack insights, and Redis caching.',
+        'Auth & SSO': '7-Day Auth & SSO Recap: Rolled out executive RBAC permissions, token rotation, and audit logging.',
+        'Mobile App': '7-Day Mobile App Recap: Delivered push notifications, deep links, and offline brief storage.'
+      },
+      '3d': {
+        'ALL': 'Over the past 3 days (Dec 6–8), engineering velocity was led by Core API (28 events), followed by Auth & SSO (15) and Mobile App (12). Key architectural decisions locked in daily brief schema v2.',
+        'Core API': '3-Day Core API Recap: Transitioned from raw event polling to scheduled batch summarization with Redis caching.',
+        'Auth & SSO': '3-Day Auth & SSO Recap: Hardened session security and finalized role-based access for executive views.',
+        'Mobile App': '3-Day Mobile App Recap: Completed push-notification deep linking and offline brief persistence.'
+      },
+      'Dec 8': {
+        'ALL': 'Dec 8 (Today): Focused on stabilizing the Core API response pipeline and completing OAuth token refresh edge cases in Auth & SSO. Mobile App offline caching progressed without blockers.',
+        'Core API': 'Dec 8: Shipped Redis query caching for the briefing endpoint, cutting p95 response latency in half.',
+        'Auth & SSO': 'Dec 8: Resolved refresh-token race conditions under concurrent browser tabs.',
+        'Mobile App': 'Dec 8: Wired the local SQLite cache to render cached daily briefs offline.'
+      },
+      'Dec 7': {
+        'ALL': 'Dec 7 (Yesterday): Core API introduced confidence-score filtering on Slack insights, while Auth & SSO locked down executive read-only roles.',
+        'Core API': 'Dec 7: Added 0.75 minimum confidence threshold before surfacing Slack insights to the executive view.',
+        'Auth & SSO': 'Dec 7: Enforced read-only executive role permissions across all project summary endpoints.',
+        'Mobile App': 'Dec 7: Completed background sync worker for morning brief pre-fetching.'
+      },
+      'Dec 6': {
+        'ALL': 'Dec 6: Mobile App shipped push-notification deep linking while Core API optimized PostgreSQL indexing on activity_event.',
+        'Core API': 'Dec 6: Added composite index on (source_type, timestamp) to speed up 7-day rollups.',
+        'Auth & SSO': 'Dec 6: Completed penetration test remediation for session cookies.',
+        'Mobile App': 'Dec 6: Shipped deep-link routing from push notifications directly into project briefs.'
+      },
+      'Dec 5': {
+        'ALL': 'Dec 5: Launched automated commit-significance scoring so formatting and dependency bumps are excluded from executive digests.',
+        'Core API': 'Dec 5: Deployed commit-significance filter, cutting raw Git noise by ~65%.',
+        'Auth & SSO': 'Dec 5: Integrated SSO group claims mapping for executive workspace access.',
+        'Mobile App': 'Dec 5: Refined typography and card spacing for compact mobile briefing cards.'
+      },
+      'Dec 4': {
+        'ALL': 'Dec 4: Completed SOC2 audit trail logging in Auth & SSO and expanded Slack thread summarization in Core API.',
+        'Core API': 'Dec 4: Added multi-reply Slack thread context grouping before LLM summarization.',
+        'Auth & SSO': 'Dec 4: Completed SOC2 audit trail logging for executive dashboard logins.',
+        'Mobile App': 'Dec 4: Fixed dark-mode contrast issues on blocker alert banners.'
+      },
+      'Dec 3': {
+        'ALL': 'Dec 3: Released Mobile App v1.4 internal beta with biometric unlock and stabilized GitHub webhook ingestion.',
+        'Core API': 'Dec 3: Added retry queue for transient GitHub API rate-limit responses.',
+        'Auth & SSO': 'Dec 3: Added biometric token persistence helper for mobile clients.',
+        'Mobile App': 'Dec 3: Released v1.4 internal beta with FaceID/TouchID unlock.'
+      },
+      'Dec 2': {
+        'ALL': 'Dec 2: Standardized the PostgreSQL daily_brief schema across backend collectors and executive reporting.',
+        'Core API': 'Dec 2: Finalized daily_brief and briefing_item relational schema migrations.',
+        'Auth & SSO': 'Dec 2: Scoped OAuth read permissions for GitHub and Slack service accounts.',
+        'Mobile App': 'Dec 2: Scaffolded executive summary feed screen.'
+      }
+    };
+
+    const allBriefings = [
+      { project: 'Core API', date: 'Dec 8', narrative: 'Deployed Redis caching layer on the daily brief aggregation endpoint, reducing database read load by ~45%.', ref: 'PR #142 • GitHub', url: '#' },
+      { project: 'Auth & SSO', date: 'Dec 8', narrative: 'Completed silent OAuth token rotation and added automated session expiry recovery.', ref: 'PR #89 • GitHub', url: '#' },
+      { project: 'Mobile App', date: 'Dec 8', narrative: 'Connected offline storage fallback so executives can read morning briefs during flights.', ref: '#mobile-dev • Slack', url: '#' },
+      { project: 'Core API', date: 'Dec 7', narrative: 'Added confidence-score thresholding (minimum 0.75) before surfacing Slack insights to the executive dashboard.', ref: '#architecture • Slack', url: '#' },
+      { project: 'Auth & SSO', date: 'Dec 7', narrative: 'Enforced read-only executive role permissions across all project summary endpoints.', ref: 'PR #86 • GitHub', url: '#' },
+      { project: 'Mobile App', date: 'Dec 6', narrative: 'Shipped deep-link routing from morning push notifications directly into project-specific briefs.', ref: 'PR #54 • GitHub', url: '#' },
+      { project: 'Core API', date: 'Dec 5', narrative: 'Launched automated commit-significance scoring so formatting and dependency bumps are excluded from executive digests.', ref: 'PR #131 • GitHub', url: '#' },
+      { project: 'Auth & SSO', date: 'Dec 4', narrative: 'Completed SOC2 audit trail logging for all executive dashboard logins and project filter queries.', ref: 'PR #79 • GitHub', url: '#' },
+      { project: 'Mobile App', date: 'Dec 3', narrative: 'Released v1.4 internal beta with biometric unlock for executive briefing views.', ref: '#releases • Slack', url: '#' },
+      { project: 'Core API', date: 'Dec 2', narrative: 'Standardized daily_brief and briefing_item PostgreSQL tables for multi-project rollups.', ref: 'PR #118 • GitHub', url: '#' }
+    ];
+
+    const allDecisions = [
+      { project: 'Core API', date: 'Dec 8', confidence: '94%', text: 'Cap Slack channel ingestion lookback at 500 messages/day to keep summarization latency under 10 seconds.' },
+      { project: 'Mobile App', date: 'Dec 7', confidence: '91%', text: 'Defer custom chart rendering on mobile web in favor of native executive summary cards.' },
+      { project: 'Core API', date: 'Dec 2', confidence: '96%', text: 'Standardize PostgreSQL daily_brief schema so CLI, Slack bot, and Streamlit UI read from identical tables.' }
+    ];
+
+    const allBlockers = [
+      { project: 'Auth & SSO', date: 'Dec 8', confidence: '88%', type: 'Blocker', text: 'Staging SSO callback certificate expires in 48 hours; waiting on DevOps DNS verification.' },
+      { project: 'Core API', date: 'Dec 5', confidence: '82%', type: 'Risk', text: 'GitHub webhook rate limit reached 78% during peak Friday afternoon releases; batching scheduled.' }
+    ];
+
+    function matchesTimeframe(itemDate, timeframe) {
+      if (timeframe === '7d') return true;
+      if (timeframe === '3d') return ['Dec 6', 'Dec 7', 'Dec 8'].includes(itemDate);
+      return itemDate === timeframe;
+    }
+
+    function initCharts() {
+      const ctxBar = document.getElementById('projectBarChart').getContext('2d');
+      barChart = new Chart(ctxBar, {
+        type: 'bar',
+        data: { labels: allDates, datasets: [] },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (evt, elements) => {
+            if (elements.length > 0) {
+              const clickedDate = allDates[elements[0].index];
+              const tfSelect = document.getElementById('timeframe-select');
+              tfSelect.value = (tfSelect.value === clickedDate) ? '7d' : clickedDate;
+              updateDashboard();
+            }
+          },
+          scales: {
+            x: { stacked: true, grid: { display: false }, ticks: { color: '#94a3b8' } },
+            y: { stacked: true, beginAtZero: true, grid: { color: '#1e293b' }, ticks: { color: '#94a3b8' } }
+          },
+          plugins: {
+            legend: { labels: { color: '#cbd5e1', usePointStyle: true, pointStyle: 'circle' } }
+          }
+        }
+      });
+
+      const ctxDonut = document.getElementById('projectDonutChart').getContext('2d');
+      donutChart = new Chart(ctxDonut, {
+        type: 'doughnut',
+        data: {
+          labels: Object.keys(projectColors),
+          datasets: [{
+            data: [],
+            backgroundColor: Object.values(projectColors),
+            borderWidth: 2,
+            borderColor: '#131c31',
+            hoverOffset: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '64%',
+          onClick: (evt, elements) => {
+            if (elements.length > 0) {
+              const clickedProject = donutChart.data.labels[elements[0].index];
+              const selectEl = document.getElementById('project-select');
+              selectEl.value = (selectEl.value === clickedProject) ? 'ALL' : clickedProject;
+              updateDashboard();
+            }
+          },
+          plugins: {
+            legend: { position: 'bottom', labels: { color: '#cbd5e1', usePointStyle: true, pointStyle: 'circle' } }
+          }
+        }
+      });
+    }
+
+    function updateDashboard() {
+      const selectedProject = document.getElementById('project-select').value;
+      const timeframe = document.getElementById('timeframe-select').value;
+      const projects = Object.keys(projectColors);
+
+      // Determine active date indices for KPIs & Donut
+      const activeIndices = allDates
+        .map((d, idx) => matchesTimeframe(d, timeframe) ? idx : -1)
+        .filter(idx => idx !== -1);
+
+      // Compute project totals for the selected period
+      const projectTotals = {};
+      let grandTotal = 0;
+      projects.forEach(p => {
+        const sum = activeIndices.reduce((acc, idx) => acc + dailySeries[p][idx], 0);
+        projectTotals[p] = sum;
+        grandTotal += sum;
+      });
+
+      const filteredTotal = selectedProject === 'ALL' ? grandTotal : projectTotals[selectedProject];
+      const filteredBriefings = allBriefings.filter(b =>
+        (selectedProject === 'ALL' || b.project === selectedProject) && matchesTimeframe(b.date, timeframe)
+      );
+      const filteredDecisions = allDecisions.filter(x =>
+        (selectedProject === 'ALL' || x.project === selectedProject) && matchesTimeframe(x.date, timeframe)
+      );
+      const filteredBlockers = allBlockers.filter(x =>
+        (selectedProject === 'ALL' || x.project === selectedProject) && matchesTimeframe(x.date, timeframe)
+      );
+
+      // Update KPIs
+      document.getElementById('kpi-total').textContent = filteredTotal;
+      document.getElementById('kpi-projects').textContent = selectedProject === 'ALL' ? projects.length : '1';
+      const topProj = projects.reduce((a, b) => projectTotals[a] > projectTotals[b] ? a : b);
+      document.getElementById('kpi-top-project').textContent = selectedProject === 'ALL' ? `Lead: ${topProj}` : selectedProject;
+      document.getElementById('kpi-decisions').textContent = filteredDecisions.length;
+      document.getElementById('kpi-blockers').textContent = filteredBlockers.length;
+
+      // Update Executive Summary
+      const timeframeText = document.getElementById('timeframe-select').selectedOptions[0].text;
+      document.getElementById('summary-scope').textContent = `${selectedProject === 'ALL' ? 'All Active Projects' : selectedProject} • ${timeframeText}`;
+      document.getElementById('digest-text').textContent = dailySummaries[timeframe][selectedProject];
+
+      // Update Stacked Bar Chart (Dims non-selected days so single-day selection highlights cleanly)
+      const visibleProjects = selectedProject === 'ALL' ? projects : [selectedProject];
+      barChart.data.datasets = visibleProjects.map(p => ({
+        label: p,
+        data: dailySeries[p],
+        backgroundColor: allDates.map(d => matchesTimeframe(d, timeframe) ? projectColors[p] : `${projectColors[p]}30`),
+        borderRadius: 4
+      }));
+      barChart.update();
+
+      // Update Donut Chart
+      donutChart.data.datasets[0].data = projects.map(p => projectTotals[p]);
+      donutChart.update();
+
+      // Render Synthesized Briefings
+      document.getElementById('briefing-list').innerHTML = filteredBriefings.length
+        ? filteredBriefings.map(b => `
+          <div class="p-3.5 rounded-lg bg-slate-900/80 border border-slate-800 hover:border-slate-700 transition">
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <span class="text-xs font-semibold px-2 py-0.5 rounded" style="background-color: ${projectColors[b.project]}25; color: ${projectColors[b.project]}">${b.project}</span>
+              <span class="text-xs text-slate-400">${b.date}</span>
+            </div>
+            <p class="text-sm text-slate-200 leading-relaxed">${b.narrative}</p>
+            <div class="mt-2 flex items-center justify-end">
+              <a href="${b.url}" class="text-xs text-indigo-400 hover:text-indigo-300">Source: ${b.ref} &rarr;</a>
+            </div>
+          </div>
+        `).join('')
+        : `<p class="text-sm text-slate-400">No briefing items logged for this selection.</p>`;
+
+      // Render Blockers
+      document.getElementById('blocker-list').innerHTML = filteredBlockers.length
+        ? filteredBlockers.map(item => `
+          <div class="p-3 rounded-lg bg-rose-950/20 border border-rose-900/40">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-xs font-medium text-rose-300">${item.project} • ${item.type}</span>
+              <span class="text-[11px] text-slate-400">${item.date} • Conf: ${item.confidence}</span>
+            </div>
+            <p class="text-sm text-slate-200">${item.text}</p>
+          </div>
+        `).join('')
+        : `<p class="text-xs text-slate-400">No open blockers or risks in this window.</p>`;
+
+      // Render Decisions
+      document.getElementById('decision-list').innerHTML = filteredDecisions.length
+        ? filteredDecisions.map(item => `
+          <div class="p-3 rounded-lg bg-emerald-950/20 border border-emerald-900/40">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-xs font-medium text-emerald-300">${item.project}</span>
+              <span class="text-[11px] text-slate-400">${item.date} • Conf: ${item.confidence}</span>
+            </div>
+            <p class="text-sm text-slate-200">${item.text}</p>
+          </div>
+        `).join('')
+        : `<p class="text-xs text-slate-400">No key decisions recorded in this window.</p>`;
+    }
+
+    initCharts();
+    updateDashboard();
+  </script>
+</body>
+</html>
