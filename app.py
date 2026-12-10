@@ -1,93 +1,54 @@
+import json
 import os
 from datetime import date, timedelta
 import pandas as pd
-import plotly.graph_objects as go
 import psycopg2
 from psycopg2.extras import RealDictCursor
 import streamlit as st
+import streamlit.components.v1 as components
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# main theme
 st.set_page_config(
     page_title="The Daily Brief — Executive View",
-    page_icon="🟢",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
+# Hide Streamlit's default header, padding, and footer so index.html fills the screen cleanly
 st.markdown(
     """
     <style>
-    .stApp { background-color: #0b1120; color: #f8fafc; }
-    .block-container { padding-top: 2rem; padding-bottom: 2rem; max-width: 1200px; }
-    .brief-card {
-        background-color: #131c31;
-        border: 1px solid #24324d;
-        border-radius: 12px;
-        padding: 1rem 1.25rem;
-        margin-bottom: 0.75rem;
-    }
-    .summary-banner {
-        background-color: #131c31;
-        border: 1px solid #24324d;
-        border-left: 4px solid #6366f1;
-        border-radius: 12px;
-        padding: 1.25rem;
-        margin: 0.5rem 0 1.25rem 0;
-    }
-    .blocker-card {
-        background-color: rgba(136, 19, 55, 0.22);
-        border: 1px solid rgba(244, 63, 94, 0.35);
-        border-radius: 10px;
-        padding: 0.85rem 1rem;
-        margin-bottom: 0.65rem;
-    }
-    .decision-card {
-        background-color: rgba(6, 78, 59, 0.22);
-        border: 1px solid rgba(16, 185, 129, 0.35);
-        border-radius: 10px;
-        padding: 0.85rem 1rem;
-        margin-bottom: 0.65rem;
-    }
-    div[data-testid="stMetric"] {
-        background-color: #131c31;
-        border: 1px solid #24324d;
-        border-radius: 12px;
-        padding: 0.9rem 1.1rem;
-    }
+    header[data-testid="stHeader"], footer, #MainMenu { display: none !important; }
+    .stApp { background-color: #0b1120; }
+    .block-container { padding: 0 !important; max-width: 100% !important; }
+    iframe { display: block; border: none; }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-PALETTE = ["#6366f1", "#10b981", "#f59e0b", "#38bdf8", "#a855f7", "#ec4899"]
-
-
-# maps to the db and sql schema
 
 def get_connection():
     db_url = os.getenv("DATABASE_URL")
     if not db_url:
         return None
-    return psycopg2.connect(db_url, cursor_factory=RealDictCursor)
+    try:
+        return psycopg2.connect(db_url, cursor_factory=RealDictCursor)
+    except psycopg2.OperationalError:
+        return None
 
 
 @st.cache_data(ttl=120)
-def load_dashboard_data(window_days: int = 7):
-    """
-    Fetches the last 7 days of project activity, daily briefs, briefing items,
-    key decisions, and open blockers directly from PostgreSQL.
-    Falls back to demo data if DATABASE_URL is not configured yet.
-    """
+def fetch_neon_payload(window_days: int = 7) -> dict:
+    """Queries Neon PostgreSQL and formats the exact JSON payload expected by the HTML dashboard."""
     conn = get_connection()
     if conn is None:
-        return load_demo_data(), True
+        return build_demo_payload()
 
     try:
         with conn.cursor() as cur:
-            # Determine the latest activity/brief date in DB so the 7-day window never renders blank
             cur.execute(
                 """
                 SELECT COALESCE(
@@ -101,18 +62,18 @@ def load_dashboard_data(window_days: int = 7):
             start_date = anchor_date - timedelta(days=window_days - 1)
             end_exclusive = anchor_date + timedelta(days=1)
 
-            # Query A: Active projects (Query #3)
+            # Active projects
             cur.execute(
                 """
-                SELECT project_id, project_name
+                SELECT project_name
                 FROM project
                 WHERE LOWER(status) IN ('active', 'in progress', 'in_progress')
                 ORDER BY project_name;
                 """
             )
-            projects = [row["project_name"] for row in cur.fetchall()]
+            projects = [r["project_name"] for r in cur.fetchall()]
 
-            # Query B: Daily activity grouped by Date & Project (Queries #2 + #4 combined)
+            # Daily activity per project
             cur.execute(
                 """
                 SELECT
@@ -122,16 +83,15 @@ def load_dashboard_data(window_days: int = 7):
                 FROM activity_event ae
                 JOIN event_project ep ON ae.event_id = ep.event_id
                 JOIN project p ON ep.project_id = p.project_id
-                WHERE ae."timestamp" >= %s
-                  AND ae."timestamp" < %s
+                WHERE ae."timestamp" >= %s AND ae."timestamp" < %s
                 GROUP BY DATE(ae."timestamp"), p.project_name
                 ORDER BY activity_date, p.project_name;
                 """,
                 (start_date, end_exclusive),
             )
-            activity_rows = cur.fetchall()
+            act_rows = cur.fetchall()
 
-            # Query C: Daily briefs & synthesized briefing items (Query #9 - zero raw commits)
+            # Daily briefs & synthesized briefing items
             cur.execute(
                 """
                 SELECT
@@ -147,38 +107,35 @@ def load_dashboard_data(window_days: int = 7):
                 JOIN project p ON db.project_id = p.project_id
                 LEFT JOIN briefing_item bi ON db.brief_id = bi.brief_id
                 LEFT JOIN activity_event ae ON bi.event_id = ae.event_id
-                WHERE db.generated_for_date >= %s
-                  AND db.generated_for_date <= %s
+                WHERE db.generated_for_date >= %s AND db.generated_for_date <= %s
                 ORDER BY db.generated_for_date DESC, p.project_name, bi.item_order;
                 """,
                 (start_date, anchor_date),
             )
             brief_rows = cur.fetchall()
 
-            # Query D: Important Slack decisions (Query #7)
+            # Key Slack decisions
             cur.execute(
                 """
                 SELECT DISTINCT
                     p.project_name,
                     i.description AS decision,
                     i.confidence_score,
-                    DATE(ae."timestamp") AS decision_date,
-                    ae.url
+                    DATE(ae."timestamp") AS decision_date
                 FROM insight i
                 JOIN project p ON i.project_id = p.project_id
                 JOIN insight_event ie ON i.insight_id = ie.insight_id
                 JOIN activity_event ae ON ie.event_id = ae.event_id
                 WHERE LOWER(i.insight_type) IN ('decision', 'key_decision')
                   AND ae.source_type = 'slack'
-                  AND ae."timestamp" >= %s
-                  AND ae."timestamp" < %s
+                  AND ae."timestamp" >= %s AND ae."timestamp" < %s
                 ORDER BY i.confidence_score DESC, decision_date DESC;
                 """,
                 (start_date, end_exclusive),
             )
             decision_rows = cur.fetchall()
 
-            # Query E: Open blockers & risks (Query #8)
+            # Open blockers & risks
             cur.execute(
                 """
                 SELECT
@@ -197,445 +154,530 @@ def load_dashboard_data(window_days: int = 7):
             blocker_rows = cur.fetchall()
 
         all_dates = [start_date + timedelta(days=i) for i in range(window_days)]
+        date_labels = [d.strftime("%b %d") for d in all_dates]
+
         if not projects:
-            projects = sorted({r["project_name"] for r in activity_rows} | {r["project_name"] for r in brief_rows})
+            projects = sorted({r["project_name"] for r in act_rows} | {r["project_name"] for r in brief_rows})
+
+        # Build series per project aligned to all_dates
+        act_lookup = {(r["project_name"], r["activity_date"]): int(r["total_activities"]) for r in act_rows}
+        daily_series = {
+            p: [act_lookup.get((p, d), 0) for d in all_dates]
+            for p in projects
+        }
+
+        # Build briefings list
+        briefings = []
+        summaries_by_date_proj = {}
+        for r in brief_rows:
+            d_str = r["generated_for_date"].strftime("%b %d")
+            p_name = r["project_name"]
+            if r.get("summary"):
+                summaries_by_date_proj[(d_str, p_name)] = r["summary"]
+            if r.get("briefing_item"):
+                src = str(r["source_type"]).upper() if r.get("source_type") else "EVENT"
+                ref = str(r["related_activity"]) if r.get("related_activity") else src
+                briefings.append({
+                    "project": p_name,
+                    "date": d_str,
+                    "narrative": r["briefing_item"],
+                    "ref": f"{ref} • {src}",
+                    "url": r.get("source_url") or "#",
+                })
+
+        decisions = [
+            {
+                "project": r["project_name"],
+                "date": r["decision_date"].strftime("%b %d") if r.get("decision_date") else "",
+                "confidence": f"{int(float(r['confidence_score']) * 100)}%" if r.get("confidence_score") is not None else "—",
+                "text": r["decision"],
+            }
+            for r in decision_rows
+        ]
+
+        blockers = [
+            {
+                "project": r["project_name"],
+                "date": r["created_date"].strftime("%b %d") if r.get("created_date") else "",
+                "type": str(r.get("insight_type") or "Blocker").title(),
+                "confidence": f"{int(float(r['confidence_score']) * 100)}%" if r.get("confidence_score") is not None else "—",
+                "text": r["description"],
+            }
+            for r in blocker_rows
+        ]
 
         return {
-            "anchor_date": anchor_date,
-            "all_dates": all_dates,
             "projects": projects,
-            "activity": pd.DataFrame(activity_rows),
-            "briefs": pd.DataFrame(brief_rows),
-            "decisions": pd.DataFrame(decision_rows),
-            "blockers": pd.DataFrame(blocker_rows),
-        }, False
+            "allDates": date_labels,
+            "dailySeries": daily_series,
+            "summariesRaw": [
+                {"date": k[0], "project": k[1], "summary": v}
+                for k, v in summaries_by_date_proj.items()
+            ],
+            "briefings": briefings,
+            "decisions": decisions,
+            "blockers": blockers,
+        }
     finally:
         conn.close()
 
 
-def load_demo_data():
-    """Fallback sample dataset matching your exact schema so the UI works immediately."""
-    anchor = date(2026, 12, 8)
-    all_dates = [anchor - timedelta(days=i) for i in range(6, -1, -1)]
-    projects = ["Core API", "Auth & SSO", "Mobile App"]
-
-    counts = {
-        "Core API": [7, 9, 12, 10, 8, 11, 9],
-        "Auth & SSO": [5, 7, 6, 8, 6, 4, 5],
-        "Mobile App": [3, 4, 5, 4, 4, 5, 3],
-    }
-    activity_rows = [
-        {"activity_date": d, "project_name": p, "total_activities": counts[p][idx]}
-        for idx, d in enumerate(all_dates)
-        for p in projects
-    ]
-
-    brief_rows = [
-        {
-            "project_name": "Core API",
-            "generated_for_date": date(2026, 12, 8),
-            "summary": "Shipped Redis query caching for the briefing endpoint, cutting p95 response latency in half.",
-            "item_order": 1,
-            "briefing_item": "Deployed Redis caching layer on the daily brief aggregation endpoint, reducing database read load.",
-            "source_type": "github",
-            "related_activity": "PR #142",
-            "source_url": "#",
-        },
-        {
-            "project_name": "Auth & SSO",
-            "generated_for_date": date(2026, 12, 8),
-            "summary": "Resolved refresh-token race conditions under concurrent browser tabs.",
-            "item_order": 1,
-            "briefing_item": "Completed silent OAuth token rotation and added automated session expiry recovery.",
-            "source_type": "github",
-            "related_activity": "PR #89",
-            "source_url": "#",
-        },
-        {
-            "project_name": "Mobile App",
-            "generated_for_date": date(2026, 12, 8),
-            "summary": "Wired local SQLite cache so executives can read cached daily briefs offline.",
-            "item_order": 1,
-            "briefing_item": "Connected offline storage fallback so executives can read morning briefs during flights.",
-            "source_type": "slack",
-            "related_activity": "#mobile-dev",
-            "source_url": "#",
-        },
-        {
-            "project_name": "Core API",
-            "generated_for_date": date(2026, 12, 7),
-            "summary": "Added 0.75 minimum confidence threshold before surfacing Slack insights to the executive view.",
-            "item_order": 1,
-            "briefing_item": "Added confidence-score thresholding before surfacing Slack insights to the executive dashboard.",
-            "source_type": "slack",
-            "related_activity": "#architecture",
-            "source_url": "#",
-        },
-        {
-            "project_name": "Auth & SSO",
-            "generated_for_date": date(2026, 12, 7),
-            "summary": "Enforced read-only executive role permissions across all project summary endpoints.",
-            "item_order": 1,
-            "briefing_item": "Enforced read-only executive role permissions across all project summary endpoints.",
-            "source_type": "github",
-            "related_activity": "PR #86",
-            "source_url": "#",
-        },
-        {
-            "project_name": "Mobile App",
-            "generated_for_date": date(2026, 12, 6),
-            "summary": "Shipped deep-link routing from morning push notifications directly into project briefs.",
-            "item_order": 1,
-            "briefing_item": "Shipped deep-link routing from morning push notifications directly into project-specific briefs.",
-            "source_type": "github",
-            "related_activity": "PR #54",
-            "source_url": "#",
-        },
-        {
-            "project_name": "Core API",
-            "generated_for_date": date(2026, 12, 5),
-            "summary": "Launched commit-significance scoring so formatting and dependency bumps are excluded.",
-            "item_order": 1,
-            "briefing_item": "Launched automated commit-significance scoring so minor noise commits are excluded from executive digests.",
-            "source_type": "github",
-            "related_activity": "PR #131",
-            "source_url": "#",
-        },
-    ]
-
-    decision_rows = [
-        {
-            "project_name": "Core API",
-            "decision": "Cap Slack channel ingestion lookback at 500 messages/day to keep summarization latency predictable.",
-            "confidence_score": 0.94,
-            "decision_date": date(2026, 12, 8),
-            "url": "#",
-        },
-        {
-            "project_name": "Mobile App",
-            "decision": "Defer custom chart rendering on mobile web in favor of native executive summary cards.",
-            "confidence_score": 0.91,
-            "decision_date": date(2026, 12, 7),
-            "url": "#",
-        },
-    ]
-
-    blocker_rows = [
-        {
-            "project_name": "Auth & SSO",
-            "insight_type": "Blocker",
-            "description": "Staging SSO callback certificate expires in 48 hours; waiting on DevOps DNS verification.",
-            "confidence_score": 0.88,
-            "created_date": date(2026, 12, 8),
-        },
-        {
-            "project_name": "Core API",
-            "insight_type": "Risk",
-            "description": "GitHub webhook rate limit reached 78% during peak Friday releases; batching scheduled.",
-            "confidence_score": 0.82,
-            "created_date": date(2026, 12, 5),
-        },
-    ]
-
+def build_demo_payload() -> dict:
     return {
-        "anchor_date": anchor,
-        "all_dates": all_dates,
-        "projects": projects,
-        "activity": pd.DataFrame(activity_rows),
-        "briefs": pd.DataFrame(brief_rows),
-        "decisions": pd.DataFrame(decision_rows),
-        "blockers": pd.DataFrame(blocker_rows),
+        "projects": ["Core API", "Auth & SSO", "Mobile App"],
+        "allDates": ["Dec 02", "Dec 03", "Dec 04", "Dec 05", "Dec 06", "Dec 07", "Dec 08"],
+        "dailySeries": {
+            "Core API": [7, 9, 12, 10, 8, 11, 9],
+            "Auth & SSO": [5, 7, 6, 8, 6, 4, 5],
+            "Mobile App": [3, 4, 5, 4, 4, 5, 3],
+        },
+        "summariesRaw": [
+            {"date": "Dec 08", "project": "Core API", "summary": "Shipped Redis query caching for the briefing endpoint."},
+            {"date": "Dec 08", "project": "Auth & SSO", "summary": "Resolved refresh-token race conditions."},
+        ],
+        "briefings": [
+            {
+                "project": "Core API",
+                "date": "Dec 08",
+                "narrative": "Deployed Redis caching layer on the daily brief aggregation endpoint.",
+                "ref": "PR #142 • GITHUB",
+                "url": "#",
+            }
+        ],
+        "decisions": [
+            {
+                "project": "Core API",
+                "date": "Dec 08",
+                "confidence": "94%",
+                "text": "Cap Slack channel ingestion lookback at 500 messages/day.",
+            }
+        ],
+        "blockers": [
+            {
+                "project": "Auth & SSO",
+                "date": "Dec 08",
+                "type": "Blocker",
+                "confidence": "88%",
+                "text": "Staging SSO callback certificate expires in 48 hours.",
+            }
+        ],
     }
 
-# load data and header controls
-# produces the 2 smooth dropdowns
 
-data, is_demo = load_dashboard_data(window_days=7)
-all_dates = data["all_dates"]
-projects = data["projects"]
-color_map = {p: PALETTE[i % len(PALETTE)] for i, p in enumerate(projects)}
+payload_json = json.dumps(fetch_neon_payload(window_days=7))
 
-header_col, proj_col, period_col = st.columns([2.4, 1.1, 1.2])
+HTML_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { background-color: #0b1120; color: #f8fafc; font-family: 'Inter', system-ui, sans-serif; margin: 0; }
+    .card { background-color: #131c31; border: 1px solid #24324d; border-radius: 0.75rem; }
+  </style>
+</head>
+<body class="min-h-screen p-6 md:p-10">
+  <div class="max-w-6xl mx-auto space-y-6">
 
-with header_col:
-    st.markdown("### 🟢 The Daily Brief &nbsp; `Executive View`")
-    st.caption("Synthesized engineering progress, key decisions, and open risks")
-
-with proj_col:
-    project_options = ["All Active Projects"] + projects
-    selected_project = st.selectbox("Project", project_options, index=0)
-
-with period_col:
-    # Build Period dropdown: Last 7 Days (Default), Last 3 Days, then individual dates
-    date_labels = {}
-    for idx, d in enumerate(reversed(all_dates)):
-        label = d.strftime("%b %d")
-        if idx == 0:
-            label += " (Latest)"
-        elif idx == 1:
-            label += " (Yesterday)"
-        date_labels[label] = d
-
-    period_options = ["Last 7 Days", "Last 3 Days"] + list(date_labels.keys())
-    selected_period = st.selectbox("Period", period_options, index=0)
-
-if is_demo:
-    st.info("Showing preview data. Add `DATABASE_URL=postgresql://user:pass@host:5432/dbname` to `.env` to connect live PostgreSQL data.")
-
-# Determine active dates for filtering
-if selected_period == "Last 7 Days":
-    active_dates = set(all_dates)
-elif selected_period == "Last 3 Days":
-    active_dates = set(all_dates[-3:])
-else:
-    active_dates = {date_labels[selected_period]}
-
-
-# filter the dataframes
-df_act = data["activity"]
-df_briefs = data["briefs"]
-df_decisions = data["decisions"]
-df_blockers = data["blockers"]
-
-def filter_proj(df, col="project_name"):
-    if df.empty or selected_project == "All Active Projects":
-        return df
-    return df[df[col] == selected_project]
-
-act_in_period = df_act[df_act["activity_date"].isin(active_dates)] if not df_act.empty else df_act
-act_filtered = filter_proj(act_in_period)
-
-briefs_filtered = filter_proj(
-    df_briefs[df_briefs["generated_for_date"].isin(active_dates)] if not df_briefs.empty else df_briefs
-)
-decisions_filtered = filter_proj(
-    df_decisions[df_decisions["decision_date"].isin(active_dates)] if not df_decisions.empty else df_decisions
-)
-# Open blockers stay visible across the project regardless of date so active risks aren't hidden
-blockers_filtered = filter_proj(df_blockers)
-
-
-# kpi row
-total_events = int(act_filtered["total_activities"].sum()) if not act_filtered.empty else 0
-active_proj_count = len(projects) if selected_project == "All Active Projects" else 1
-
-if not act_in_period.empty:
-    top_proj_series = act_in_period.groupby("project_name")["total_activities"].sum()
-    lead_project = top_proj_series.idxmax() if not top_proj_series.empty else "—"
-else:
-    lead_project = "—"
-
-k1, k2, k3, k4 = st.columns(4)
-k1.metric("Total Signal Events", total_events, delta="GitHub + Slack", delta_color="off")
-k2.metric(
-    "Active Projects",
-    active_proj_count,
-    delta=f"Lead: {lead_project}" if selected_project == "All Active Projects" else selected_project,
-    delta_color="off",
-)
-k3.metric("Key Decisions Logged", len(decisions_filtered), delta="High confidence", delta_color="normal")
-k4.metric("Open Blockers & Risks", len(blockers_filtered), delta="Requires attention", delta_color="inverse")
-
-
-
-# EXECUTIVE SUMMARY BANNER (daily_brief.summary)
-if not briefs_filtered.empty:
-    unique_summaries = (
-        briefs_filtered[["generated_for_date", "project_name", "summary"]]
-        .dropna(subset=["summary"])
-        .drop_duplicates()
-    )
-    if len(active_dates) == 1 and selected_project != "All Active Projects":
-        summary_text = " ".join(unique_summaries["summary"].tolist())
-    else:
-        # Combine project summaries cleanly for multi-day or multi-project views
-        latest_summaries = unique_summaries.head(4)
-        summary_text = " ".join(
-            f"<strong>{row['project_name']} ({row['generated_for_date'].strftime('%b %d')}):</strong> {row['summary']}"
-            for _, row in latest_summaries.iterrows()
-        )
-else:
-    summary_text = "No executive summary generated for this project and timeframe yet."
-
-st.markdown(
-    f"""
-    <div class="summary-banner">
-        <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-            <span style="font-size:12px; font-weight:700; letter-spacing:0.06em; color:#818cf8; text-transform:uppercase;">
-                Executive Summary
-            </span>
-            <span style="font-size:12px; color:#94a3b8;">{selected_project} • {selected_period}</span>
+    <!-- Header & Custom Smooth Dropdowns -->
+    <header class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-800 pb-6">
+      <div>
+        <div class="flex items-center gap-2.5">
+          <span class="h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+          <h1 class="text-2xl font-bold tracking-tight">The Daily Brief</h1>
+          <span class="text-xs font-medium px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700">Executive View</span>
         </div>
-        <div style="font-size:14px; line-height:1.6; color:#e2e8f0;">{summary_text}</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+        <p class="text-slate-400 text-sm mt-1">Synthesized engineering progress, key decisions, and open risks</p>
+      </div>
 
+      <div class="flex flex-wrap items-center gap-3">
+        <!-- Custom Smooth Project Dropdown -->
+        <div class="relative" id="project-dropdown-wrapper">
+          <button type="button" onclick="toggleMenu('project-menu')" class="flex items-center gap-2.5 bg-slate-900 hover:bg-slate-800/80 border border-slate-700 rounded-xl px-3.5 py-2 text-sm transition">
+            <span class="text-xs uppercase tracking-wider text-slate-400">Project:</span>
+            <span id="project-label" class="font-medium text-white">All Active Projects</span>
+            <svg class="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </button>
+          <div id="project-menu" class="hidden absolute right-0 mt-2 w-56 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1.5 z-50 max-h-72 overflow-y-auto"></div>
+        </div>
 
-# creates the charts
-# project bar chart and the interactive donut
+        <!-- Custom Smooth Period Dropdown -->
+        <div class="relative" id="period-dropdown-wrapper">
+          <button type="button" onclick="toggleMenu('period-menu')" class="flex items-center gap-2.5 bg-slate-900 hover:bg-slate-800/80 border border-indigo-500/50 rounded-xl px-3.5 py-2 text-sm transition">
+            <span class="text-xs uppercase tracking-wider text-indigo-400">Period:</span>
+            <span id="period-label" class="font-medium text-white">Last 7 Days</span>
+            <svg class="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </button>
+          <div id="period-menu" class="hidden absolute right-0 mt-2 w-56 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1.5 z-50 max-h-80 overflow-y-auto"></div>
+        </div>
+      </div>
+    </header>
 
-bar_col, donut_col = st.columns([2, 1])
+    <!-- KPI Row -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="card p-4">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Total Signal Events</p>
+        <div class="flex items-baseline justify-between mt-2">
+          <h2 id="kpi-total" class="text-3xl font-bold text-white">0</h2>
+          <span class="text-xs text-slate-400">GitHub + Slack</span>
+        </div>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Active Projects</p>
+        <div class="flex items-baseline justify-between mt-2">
+          <h2 id="kpi-projects" class="text-3xl font-bold text-indigo-400">0</h2>
+          <span id="kpi-top-project" class="text-xs text-slate-300 truncate max-w-[140px]">Lead: —</span>
+        </div>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Key Decisions Logged</p>
+        <div class="flex items-baseline justify-between mt-2">
+          <h2 id="kpi-decisions" class="text-3xl font-bold text-emerald-400">0</h2>
+          <span class="text-xs text-emerald-300/80">High confidence</span>
+        </div>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Open Blockers &amp; Risks</p>
+        <div class="flex items-baseline justify-between mt-2">
+          <h2 id="kpi-blockers" class="text-3xl font-bold text-rose-400">0</h2>
+          <span class="text-xs text-rose-300/80">Requires attention</span>
+        </div>
+      </div>
+    </section>
 
-with bar_col:
-    st.markdown("##### Daily Momentum by Project")
-    st.caption("Combined meaningful engineering & team activity per day (selected period highlighted)")
+    <!-- Executive Summary Banner -->
+    <section class="card p-5 border-l-4 border-l-indigo-500">
+      <div class="flex items-center justify-between mb-1.5">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-indigo-400">Executive Summary</h3>
+        <span id="summary-scope" class="text-xs text-slate-400">All Active Projects • Last 7 Days</span>
+      </div>
+      <div id="digest-text" class="text-slate-200 text-sm leading-relaxed space-y-1.5"></div>
+    </section>
 
-    visible_projects = projects if selected_project == "All Active Projects" else [selected_project]
-    date_strs = [d.strftime("%b %d") for d in all_dates]
+    <!-- Charts Row -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div class="card p-5 lg:col-span-2">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h3 class="font-semibold text-slate-100">Daily Momentum by Project</h3>
+            <p class="text-xs text-slate-400">Click any day bar to inspect that day's brief</p>
+          </div>
+        </div>
+        <div class="h-64">
+          <canvas id="projectBarChart"></canvas>
+        </div>
+      </div>
 
-    fig_bar = go.Figure()
-    for p in visible_projects:
-        y_vals = []
-        bar_colors = []
-        for d in all_dates:
-            if not df_act.empty:
-                match = df_act[(df_act["activity_date"] == d) & (df_act["project_name"] == p)]
-                val = int(match["total_activities"].sum()) if not match.empty else 0
-            else:
-                val = 0
-            y_vals.append(val)
-            # Highlight selected period bars, dim non-selected days
-            bar_colors.append(color_map[p] if d in active_dates else "rgba(100, 116, 139, 0.25)")
+      <div class="card p-5 flex flex-col justify-between">
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <h3 class="font-semibold text-slate-100">Bandwidth Split</h3>
+            <span class="text-[11px] text-indigo-400">Click slice to filter</span>
+          </div>
+          <p class="text-xs text-slate-400 mb-3">Share of total project activity</p>
+        </div>
+        <div class="h-60 flex items-center justify-center">
+          <canvas id="projectDonutChart"></canvas>
+        </div>
+      </div>
+    </section>
 
-        fig_bar.add_trace(
-            go.Bar(
-                name=p,
-                x=date_strs,
-                y=y_vals,
-                marker_color=bar_colors,
-            )
-        )
+    <!-- Bottom Section -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="card p-5 lg:col-span-7">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h3 class="font-semibold text-slate-100">Synthesized Progress Briefings</h3>
+            <p class="text-xs text-slate-400">AI-distilled milestones from daily_brief &amp; briefing_item</p>
+          </div>
+        </div>
+        <div id="briefing-list" class="space-y-3"></div>
+      </div>
 
-    fig_bar.update_layout(
-        barmode="stack",
-        height=310,
-        margin=dict(l=10, r=10, t=10, b=10),
-        paper_bgcolor="#131c31",
-        plot_bgcolor="#131c31",
-        font=dict(color="#cbd5e1"),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        xaxis=dict(showgrid=False),
-        yaxis=dict(gridcolor="#1e293b", zeroline=False),
-    )
-    st.plotly_chart(fig_bar, use_container_width=True)
+      <div class="space-y-6 lg:col-span-5">
+        <div class="card p-5 border-t-2 border-t-rose-500/70">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-semibold text-rose-300 text-sm uppercase tracking-wider">Open Blockers &amp; Risks</h3>
+            <span class="text-xs text-slate-400">Status: Open</span>
+          </div>
+          <div id="blocker-list" class="space-y-2.5"></div>
+        </div>
 
-with donut_col:
-    st.markdown("##### Bandwidth Split")
-    st.caption("Share of total activity across projects")
+        <div class="card p-5 border-t-2 border-t-emerald-500/70">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-semibold text-emerald-300 text-sm uppercase tracking-wider">Key Decisions</h3>
+            <span class="text-xs text-slate-400">From Slack insights</span>
+          </div>
+          <div id="decision-list" class="space-y-2.5"></div>
+        </div>
+      </div>
+    </section>
 
-    if not act_in_period.empty:
-        proj_totals = (
-            act_in_period.groupby("project_name")["total_activities"]
-            .sum()
-            .reindex(projects, fill_value=0)
-        )
-        fig_donut = go.Figure(
-            data=[
-                go.Pie(
-                    labels=proj_totals.index.tolist(),
-                    values=proj_totals.values.tolist(),
-                    hole=0.62,
-                    marker=dict(colors=[color_map[p] for p in proj_totals.index], line=dict(color="#131c31", width=2)),
-                    textinfo="percent",
-                    hovertemplate="<b>%{label}</b><br>Events: %{value}<br>Share: %{percent}<extra></extra>",
-                )
-            ]
-        )
-        fig_donut.update_layout(
-            height=310,
-            margin=dict(l=10, r=10, t=10, b=10),
-            paper_bgcolor="#131c31",
-            font=dict(color="#cbd5e1"),
-            legend=dict(orientation="h", yanchor="bottom", y=-0.15, xanchor="center", x=0.5),
-        )
-        st.plotly_chart(fig_donut, use_container_width=True)
-    else:
-        st.info("No project activity recorded in this window.")
+  </div>
 
+  <script>
+    const DATA = __PAYLOAD_JSON__;
+    const PALETTE = ['#6366f1', '#10b981', '#f59e0b', '#38bdf8', '#a855f7', '#ec4899', '#14b8a6', '#f97316', '#8b5cf6', '#eab308'];
 
-# this creates the bottom section
-# displays the AI briefings, blockers and decisions
+    const projectColors = {};
+    DATA.projects.forEach((p, i) => { projectColors[p] = PALETTE[i % PALETTE.length]; });
 
-left_feed, right_insights = st.columns([1.4, 1])
+    let selectedProject = 'ALL';
+    let selectedPeriod = '7d';
+    let selectedPeriodLabel = 'Last 7 Days';
+    let barChart, donutChart;
 
-with left_feed:
-    st.markdown("##### Synthesized Progress Briefings")
-    st.caption("AI-distilled milestones from `daily_brief` & `briefing_item` (raw commits filtered out)")
+    function toggleMenu(menuId) {
+      ['project-menu', 'period-menu'].forEach(id => {
+        if (id !== menuId) document.getElementById(id).classList.add('hidden');
+      });
+      document.getElementById(menuId).classList.toggle('hidden');
+    }
 
-    items_only = briefs_filtered.dropna(subset=["briefing_item"]) if not briefs_filtered.empty else pd.DataFrame()
-    if not items_only.empty:
-        for _, row in items_only.iterrows():
-            p_name = row["project_name"]
-            p_color = color_map.get(p_name, "#6366f1")
-            d_str = row["generated_for_date"].strftime("%b %d")
-            src_label = (row.get("source_type") or "event").upper()
-            ref_title = row.get("related_activity") or src_label
-            src_url = row.get("source_url") or "#"
+    document.addEventListener('click', (e) => {
+      if (!document.getElementById('project-dropdown-wrapper').contains(e.target)) {
+        document.getElementById('project-menu').classList.add('hidden');
+      }
+      if (!document.getElementById('period-dropdown-wrapper').contains(e.target)) {
+        document.getElementById('period-menu').classList.add('hidden');
+      }
+    });
 
-            st.markdown(
-                f"""
-                <div class="brief-card">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                        <span style="font-size:12px; font-weight:600; padding:2px 8px; border-radius:6px;
-                                     background-color:{p_color}25; color:{p_color};">
-                            {p_name}
-                        </span>
-                        <span style="font-size:12px; color:#94a3b8;">{d_str}</span>
-                    </div>
-                    <div style="font-size:14px; color:#e2e8f0; line-height:1.55;">
-                        {row['briefing_item']}
-                    </div>
-                    <div style="text-align:right; margin-top:6px;">
-                        <a href="{src_url}" style="font-size:12px; color:#818cf8; text-decoration:none;">
-                            Source: {ref_title} ({src_label}) &rarr;
-                        </a>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-    else:
-        st.info("No briefing items logged for this project and period.")
+    function buildDropdownMenus() {
+      const projMenu = document.getElementById('project-menu');
+      const projItems = [{ value: 'ALL', label: 'All Active Projects' }, ...DATA.projects.map(p => ({ value: p, label: p }))];
+      projMenu.innerHTML = projItems.map(item => `
+        <button type="button" onclick="selectProject('${item.value.replace(/'/g, "\\'")}')"
+          class="w-full text-left px-3.5 py-2 text-sm hover:bg-slate-800 transition flex items-center justify-between ${selectedProject === item.value ? 'text-indigo-400 font-semibold' : 'text-slate-200'}">
+          <span>${item.label}</span>
+        </button>
+      `).join('');
 
-with right_insights:
-    st.markdown("##### 🚨 Open Blockers & Risks")
-    if not blockers_filtered.empty:
-        for _, row in blockers_filtered.iterrows():
-            conf = f"{int(float(row['confidence_score']) * 100)}%" if pd.notna(row.get("confidence_score")) else "—"
-            itype = str(row.get("insight_type") or "Blocker").title()
-            st.markdown(
-                f"""
-                <div class="blocker-card">
-                    <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
-                        <span style="color:#fda4af; font-weight:600;">{row['project_name']} • {itype}</span>
-                        <span style="color:#94a3b8;">Conf: {conf}</span>
-                    </div>
-                    <div style="font-size:13.5px; color:#f1f5f9;">{row['description']}</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-    else:
-        st.caption("No open blockers or risks for this project.")
+      const periodMenu = document.getElementById('period-menu');
+      const reversedDates = [...DATA.allDates].reverse();
+      let html = `<div class="px-3.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Rolling Windows</div>`;
+      html += [
+        { value: '7d', label: 'Last 7 Days' },
+        { value: '3d', label: 'Last 3 Days' }
+      ].map(item => `
+        <button type="button" onclick="selectPeriod('${item.value}', '${item.label}')"
+          class="w-full text-left px-3.5 py-2 text-sm hover:bg-slate-800 transition ${selectedPeriod === item.value ? 'text-indigo-400 font-semibold' : 'text-slate-200'}">
+          ${item.label}
+        </button>
+      `).join('');
 
-    st.markdown("##### ✅ Key Decisions")
-    if not decisions_filtered.empty:
-        for _, row in decisions_filtered.iterrows():
-            conf = f"{int(float(row['confidence_score']) * 100)}%" if pd.notna(row.get("confidence_score")) else "—"
-            d_str = row["decision_date"].strftime("%b %d") if pd.notna(row.get("decision_date")) else ""
-            st.markdown(
-                f"""
-                <div class="decision-card">
-                    <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
-                        <span style="color:#6ee7b7; font-weight:600;">{row['project_name']}</span>
-                        <span style="color:#94a3b8;">{d_str} • Conf: {conf}</span>
-                    </div>
-                    <div style="font-size:13.5px; color:#f1f5f9;">{row['decision']}</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-    else:
-        st.caption("No key decisions recorded in this window.")
+      html += `<div class="border-t border-slate-800 my-1"></div><div class="px-3.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Specific Daily Briefs</div>`;
+      html += reversedDates.map((d, idx) => {
+        const suffix = idx === 0 ? ' (Latest)' : (idx === 1 ? ' (Yesterday)' : '');
+        const label = `${d}${suffix}`;
+        return `
+          <button type="button" onclick="selectPeriod('${d}', '${label}')"
+            class="w-full text-left px-3.5 py-2 text-sm hover:bg-slate-800 transition ${selectedPeriod === d ? 'text-indigo-400 font-semibold' : 'text-slate-200'}">
+            ${label}
+          </button>
+        `;
+      }).join('');
+      periodMenu.innerHTML = html;
+    }
+
+    function selectProject(val) {
+      selectedProject = val;
+      document.getElementById('project-label').textContent = val === 'ALL' ? 'All Active Projects' : val;
+      document.getElementById('project-menu').classList.add('hidden');
+      buildDropdownMenus();
+      updateDashboard();
+    }
+
+    function selectPeriod(val, label) {
+      selectedPeriod = val;
+      selectedPeriodLabel = label;
+      document.getElementById('period-label').textContent = label;
+      document.getElementById('period-menu').classList.add('hidden');
+      buildDropdownMenus();
+      updateDashboard();
+    }
+
+    function matchesTimeframe(itemDate) {
+      if (selectedPeriod === '7d') return true;
+      if (selectedPeriod === '3d') return DATA.allDates.slice(-3).includes(itemDate);
+      return itemDate === selectedPeriod;
+    }
+
+    function initCharts() {
+      const ctxBar = document.getElementById('projectBarChart').getContext('2d');
+      barChart = new Chart(ctxBar, {
+        type: 'bar',
+        data: { labels: DATA.allDates, datasets: [] },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (evt, elements) => {
+            if (elements.length > 0) {
+              const clickedDate = DATA.allDates[elements[0].index];
+              if (selectedPeriod === clickedDate) {
+                selectPeriod('7d', 'Last 7 Days');
+              } else {
+                selectPeriod(clickedDate, clickedDate);
+              }
+            }
+          },
+          scales: {
+            x: { stacked: true, grid: { display: false }, ticks: { color: '#94a3b8' } },
+            y: { stacked: true, beginAtZero: true, grid: { color: '#1e293b' }, ticks: { color: '#94a3b8' } }
+          },
+          plugins: {
+            legend: { labels: { color: '#cbd5e1', usePointStyle: true, pointStyle: 'circle', boxWidth: 8 } }
+          }
+        }
+      });
+
+      const ctxDonut = document.getElementById('projectDonutChart').getContext('2d');
+      donutChart = new Chart(ctxDonut, {
+        type: 'doughnut',
+        data: {
+          labels: [],
+          datasets: [{
+            data: [],
+            backgroundColor: [],
+            borderWidth: 2,
+            borderColor: '#131c31',
+            hoverOffset: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '64%',
+          onClick: (evt, elements) => {
+            if (elements.length > 0) {
+              const clickedProject = donutChart.data.labels[elements[0].index];
+              selectProject(selectedProject === clickedProject ? 'ALL' : clickedProject);
+            }
+          },
+          plugins: {
+            legend: { position: 'bottom', labels: { color: '#cbd5e1', usePointStyle: true, pointStyle: 'circle', boxWidth: 8, font: { size: 11 } } }
+          }
+        }
+      });
+    }
+
+    function updateDashboard() {
+      const activeIndices = DATA.allDates
+        .map((d, idx) => matchesTimeframe(d) ? idx : -1)
+        .filter(idx => idx !== -1);
+
+      const projectTotals = {};
+      let grandTotal = 0;
+      DATA.projects.forEach(p => {
+        const series = DATA.dailySeries[p] || [];
+        const sum = activeIndices.reduce((acc, idx) => acc + (series[idx] || 0), 0);
+        projectTotals[p] = sum;
+        grandTotal += sum;
+      });
+
+      const filteredTotal = selectedProject === 'ALL' ? grandTotal : (projectTotals[selectedProject] || 0);
+      const filteredBriefings = DATA.briefings.filter(b =>
+        (selectedProject === 'ALL' || b.project === selectedProject) && matchesTimeframe(b.date)
+      );
+      const filteredDecisions = DATA.decisions.filter(x =>
+        (selectedProject === 'ALL' || x.project === selectedProject) && matchesTimeframe(x.date)
+      );
+      const filteredBlockers = DATA.blockers.filter(x =>
+        (selectedProject === 'ALL' || x.project === selectedProject)
+      );
+
+      // KPIs
+      document.getElementById('kpi-total').textContent = filteredTotal;
+      document.getElementById('kpi-projects').textContent = selectedProject === 'ALL' ? DATA.projects.length : '1';
+      const topProj = DATA.projects.length
+        ? DATA.projects.reduce((a, b) => (projectTotals[a] || 0) >= (projectTotals[b] || 0) ? a : b)
+        : '—';
+      document.getElementById('kpi-top-project').textContent = selectedProject === 'ALL' ? `Lead: ${topProj}` : selectedProject;
+      document.getElementById('kpi-decisions').textContent = filteredDecisions.length;
+      document.getElementById('kpi-blockers').textContent = filteredBlockers.length;
+
+      // Executive Summary
+      document.getElementById('summary-scope').textContent = `${selectedProject === 'ALL' ? 'All Active Projects' : selectedProject} • ${selectedPeriodLabel}`;
+      const matchingSummaries = DATA.summariesRaw.filter(s =>
+        (selectedProject === 'ALL' || s.project === selectedProject) && matchesTimeframe(s.date)
+      );
+      document.getElementById('digest-text').innerHTML = matchingSummaries.length
+        ? matchingSummaries.slice(0, 5).map(s => `<p><strong class="text-white">${s.project} (${s.date}):</strong> ${s.summary}</p>`).join('')
+        : `<p class="text-slate-400">No executive summary recorded for this project and timeframe.</p>`;
+
+      // Stacked Bar Chart
+      const visibleProjects = selectedProject === 'ALL' ? DATA.projects : [selectedProject];
+      barChart.data.datasets = visibleProjects.map(p => ({
+        label: p,
+        data: DATA.dailySeries[p] || [],
+        backgroundColor: DATA.allDates.map(d => matchesTimeframe(d) ? projectColors[p] : `${projectColors[p]}30`),
+        borderRadius: 4
+      }));
+      barChart.update();
+
+      // Donut Chart (only projects with >0 events in window so 0% labels never overlap)
+      const activeSliceProjects = DATA.projects.filter(p => (projectTotals[p] || 0) > 0);
+      donutChart.data.labels = activeSliceProjects;
+      donutChart.data.datasets[0].data = activeSliceProjects.map(p => projectTotals[p]);
+      donutChart.data.datasets[0].backgroundColor = activeSliceProjects.map(p => projectColors[p]);
+      donutChart.update();
+
+      // Synthesized Briefings
+      document.getElementById('briefing-list').innerHTML = filteredBriefings.length
+        ? filteredBriefings.map(b => `
+          <div class="p-3.5 rounded-lg bg-slate-900/80 border border-slate-800 hover:border-slate-700 transition">
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <span class="text-xs font-semibold px-2 py-0.5 rounded" style="background-color: ${projectColors[b.project]}25; color: ${projectColors[b.project]}">${b.project}</span>
+              <span class="text-xs text-slate-400">${b.date}</span>
+            </div>
+            <p class="text-sm text-slate-200 leading-relaxed">${b.narrative}</p>
+            <div class="mt-2 flex items-center justify-end">
+              <a href="${b.url}" target="_blank" class="text-xs text-indigo-400 hover:text-indigo-300">Source: ${b.ref} &rarr;</a>
+            </div>
+          </div>
+        `).join('')
+        : `<p class="text-sm text-slate-400">No briefing items logged for this selection.</p>`;
+
+      // Open Blockers
+      document.getElementById('blocker-list').innerHTML = filteredBlockers.length
+        ? filteredBlockers.map(item => `
+          <div class="p-3 rounded-lg bg-rose-950/20 border border-rose-900/40">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-xs font-medium text-rose-300">${item.project} • ${item.type}</span>
+              <span class="text-[11px] text-slate-400">${item.date} • Conf: ${item.confidence}</span>
+            </div>
+            <p class="text-sm text-slate-200">${item.text}</p>
+          </div>
+        `).join('')
+        : `<p class="text-xs text-slate-400">No open blockers or risks for this project.</p>`;
+
+      // Key Decisions
+      document.getElementById('decision-list').innerHTML = filteredDecisions.length
+        ? filteredDecisions.map(item => `
+          <div class="p-3 rounded-lg bg-emerald-950/20 border border-emerald-900/40">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-xs font-medium text-emerald-300">${item.project}</span>
+              <span class="text-[11px] text-slate-400">${item.date} • Conf: ${item.confidence}</span>
+            </div>
+            <p class="text-sm text-slate-200">${item.text}</p>
+          </div>
+        `).join('')
+        : `<p class="text-xs text-slate-400">No key decisions recorded in this window.</p>`;
+    }
+
+    buildDropdownMenus();
+    initCharts();
+    updateDashboard();
+  </script>
+</body>
+</html>
+"""
+
+rendered_html = HTML_TEMPLATE.replace("__PAYLOAD_JSON__", payload_json)
+components.html(rendered_html, height=1350, scrolling=True)
