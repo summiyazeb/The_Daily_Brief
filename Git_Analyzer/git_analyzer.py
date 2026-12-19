@@ -119,7 +119,11 @@ def analyze_repository(owner: str, repo: str, include_ai: bool = True) -> dict:
             continue
 
         commit_data = item["commit"]
-        author_name = commit_data["author"]["name"]
+        author_name = (
+            (item.get("author") or {}).get("login")
+            or commit_data["author"]["name"]
+            or "Unknown"
+        )
         author_counter[author_name] += 1
         msg = commit_data["message"].strip()
         commit_url = item["html_url"]
