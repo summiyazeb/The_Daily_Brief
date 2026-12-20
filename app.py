@@ -726,7 +726,8 @@ elif view_tab == "Synthesized Briefings":
                 p_name = row["project_name"]
                 bg_c, fg_c = pill_colors(p_name, color_map)
                 d_str = pd.to_datetime(row["generated_for_date"]).strftime("%b %d")
-                src_raw = str(row.get("source_type") or "EVENT").upper()
+                raw_val = row.get("source_type")
+                src_raw = str(raw_val).upper() if pd.notna(raw_val) and str(raw_val).strip() else "EVENT"
                 url_raw = str(row.get("source_url") or "").strip()
                 link_html = (
                     f'<a href="{url_raw}" target="_blank" rel="noopener noreferrer" style="color:#818cf8;text-decoration:none;font-size:0.78rem;font-weight:500;">Source: {src_raw} &rarr;</a>'
