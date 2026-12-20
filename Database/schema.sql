@@ -80,8 +80,8 @@ CREATE TABLE project_member (
     PRIMARY KEY (project_id, user_id)
 );
 
--- 9. WORKSPACE_MEMBER
-CREATE TABLE workspace_member (
+-- 9 WORKSPACE_MEMBER
+CREATE TABLE workspace_member(
     workspace_id BIGINT NOT NULL REFERENCES workspace(workspace_id),
     account_id BIGINT NOT NULL REFERENCES external_account(account_id),
     joined_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -172,7 +172,7 @@ CREATE TABLE insight_event (
 );
 
 -- 19. DAILY_BRIEF
-CREATE TABLE daily_brief (
+CREATE TABLE daily_brief(
     brief_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     project_id BIGINT NOT NULL REFERENCES project(project_id),
     generated_for_date DATE NOT NULL,
