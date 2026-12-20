@@ -61,8 +61,6 @@ CREATE TABLE channel (
 CREATE TABLE activity_event (
     event_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     account_id BIGINT NOT NULL REFERENCES external_account(account_id),
-    source_type VARCHAR(20) NOT NULL
-        CHECK (source_type IN ('github', 'slack')),
     external_event_id VARCHAR(255) NOT NULL,
     event_type VARCHAR(100) NOT NULL,
     title TEXT NOT NULL,
