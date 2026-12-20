@@ -224,8 +224,15 @@ def load_data(window_days: int = 7) -> dict:
                 """
             )
             anchor_date = cur.fetchone()["anchor_date"]
-            start_date = anchor_date - timedelta(days=window_days - 1)
-            end_exclusive = anchor_date + timedelta(days=1)
+            if window_days <= 6:
+                target_day = anchor_date - timedelta(days=window_days)
+                start_date = target_day
+                end_exclusive = target_day + timedelta(days=1)
+                selected_dates = [target_day]
+            else:
+                start_date = anchor_date - timedelta(days=window_days - 1)
+                end_exclusive = anchor_date + timedelta(days=1)
+                selected_dates = [start_date + timedelta(days=i) for i in range(window_days)]
 
             cur.execute(
                 """
@@ -332,7 +339,7 @@ def load_data(window_days: int = 7) -> dict:
         return {
             "is_live": True,
             "anchor_date": anchor_date,
-            "all_dates": [start_date + timedelta(days=i) for i in range(window_days)],
+            "all_dates": selected_dates,
             "projects": projects,
             "events": df_events,
             "briefs": df_briefs,
@@ -381,7 +388,18 @@ def pill_colors(project_name: str, color_map: dict):
 # ---------------------------------------------------------
 # 3. TOP HEADER (Keeping Your Preferred Style)
 # ---------------------------------------------------------
-period_options = {"Last 3 Days": 3, "Last 7 Days": 7, "Last 14 Days": 14, "Last 30 Days": 30}
+period_options = {
+    "Today": 0,
+    "1 Day Ago": 1,
+    "2 Days Ago": 2,
+    "3 Days Ago": 3,
+    "4 Days Ago": 4,
+    "5 Days Ago": 5,
+    "6 Days Ago": 6,
+    "Last 7 Days": 7,
+    "Last 14 Days": 14,
+    "Last 30 Days": 30,
+}
 default_period_label = st.query_params.get("period", "Last 7 Days")
 if default_period_label not in period_options:
     default_period_label = "Last 7 Days"
