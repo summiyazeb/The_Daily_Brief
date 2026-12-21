@@ -44,7 +44,9 @@ CREATE TABLE external_account (
     platform VARCHAR(20) NOT NULL
         CHECK (platform IN ('github', 'slack')),
     username VARCHAR(200) NOT NULL,
-    external_user_id VARCHAR(255) NOT NULL
+    external_user_id VARCHAR(255) NOT NULL,
+    UNIQUE (user_id, platform)
+
 );
 
 -- 6. CHANNEL
