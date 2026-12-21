@@ -4,10 +4,11 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from git_analyzer import analyze_repository
+from activity_matcher import match_activities
 from dotenv import load_dotenv
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OURSLACK_PATH = PROJECT_ROOT / "OurSlack"
-load_dotenv(OURSLACK_PATH / ".env")
+load_dotenv(PROJECT_ROOT/ ".env")
 
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(OURSLACK_PATH))
@@ -75,15 +76,19 @@ def get_dashboard_data(owner: str, repo: str, ai: bool = True):
         slack_events = convert_slack_updates(slack_data)
        
         unified_feed = sorted(
-            git_data["events"] + slack_events,
+            git_data["feed"] + slack_events,
             key=lambda x: datetime.fromisoformat(
             x["timestamp"].replace("Z", "+00:00")
             ),
             reverse=True,
         )
+
+        activity_matches = match_activities(unified_feed)
+
         return {
-            "git_insights": {k: v for k, v in git_data.items() if k != "events"},
+            "git_insights": git_data["git_insights"],
             "feed": unified_feed,
+            "activity_matches": activity_matches,
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
