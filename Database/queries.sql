@@ -78,31 +78,20 @@ LEFT JOIN activity_event ae
 GROUP BY p.project_id, p.project_name
 ORDER BY total_activities DESC, p.project_name;
 
-
--- 5 TODAY'S WORK BY PROJECT
--- Shows today's activity, including its title and details
+-- 5 ACTIVITY DETAILS BY PROJECT
+-- Uses activity_details_view to retrieve activity information
 SELECT
-    p.project_id,
-    p.project_name,
-    CASE
-    -- determining the source type based on the event type
-        WHEN ae.event_type = 'commit' THEN 'github'
-        WHEN ae.event_type = 'message' THEN 'slack'
-        ELSE 'unknown'
-    END AS source_type,
-    ae.event_type,
-    ae.title AS activity_title,
-    ae.details,
-    ae."timestamp"
-FROM project p
--- connecting each project to its linked activities
-JOIN event_project ep
-    ON p.project_id = ep.project_id
-JOIN activity_event ae
-    ON ep.event_id = ae.event_id
-WHERE ae."timestamp" >= %s
-  AND ae."timestamp" < %s
-ORDER BY p.project_name, ae."timestamp";
+    project_id,
+    project_name,
+    source_type,
+    event_type,
+    activity_title,
+    details,
+    "timestamp"
+FROM activity_details_view
+WHERE "timestamp" >= %s
+  AND "timestamp" < %s
+ORDER BY project_name, "timestamp";
 
 
 -- 6 GITHUB COMMIT DETAILS
@@ -138,29 +127,20 @@ GROUP BY r.repository_id, r.repository_name
 ORDER BY total_commits DESC, r.repository_name;
 
 -- 7 IMPORTANT SLACK DECISIONS
--- Shows decision type insights linked to Slack messages
+-- using view
 SELECT
-    p.project_name,
-    i.insight_type,
-    i.description AS decision,
-    i.confidence_score,
-    ae.title AS related_message,
-    ae."timestamp",
-    ae.url
-FROM insight i
--- connects each insight to its porject and related activity event
-JOIN project p
-    ON i.project_id = p.project_id
-JOIN insight_event ie
-    ON i.insight_id = ie.insight_id
-JOIN activity_event ae
-    ON ie.event_id = ae.event_id
--- lower is used to make the comparison case insensitive
-WHERE LOWER(i.insight_type) IN ('decision', 'key_decision')
-    AND ae.event_type = 'message' -- represents slack messages
-    AND ae."timestamp" >= %s
-    AND ae."timestamp" < %s
-ORDER BY i.confidence_score DESC, ae."timestamp" DESC;
+    project_name,
+    insight_type,
+    decision,
+    confidence_score,
+    related_message,
+    "timestamp",
+    url
+FROM slack_decisions_view
+WHERE "timestamp" >= %s
+  AND "timestamp" < %s
+ORDER BY confidence_score DESC, "timestamp" DESC;
+
 
 -- 8 BLOCKERS AND UNRESOLVED ISSUES
 -- Shows open issues, blockers, risks for each project
