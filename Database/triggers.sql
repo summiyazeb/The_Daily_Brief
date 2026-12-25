@@ -143,3 +143,65 @@ COMMIT;
 
 -- END OF TRIGGER 1
 
+
+-- =====================================================
+-- TRIGGER 2 VALIDATE BRIEFING ITEM PROJECT
+-- =====================================================
+CREATE OR REPLACE FUNCTION validate_briefing_item_project()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_brief_project_id BIGINT;
+BEGIN
+
+    -- Finds project associated with daily brief
+    SELECT project_id
+    INTO v_brief_project_id
+    FROM daily_brief
+    WHERE brief_id = NEW.brief_id;
+
+    -- Ensures at least one reference is provided
+    IF NEW.event_id IS NULL AND NEW.insight_id IS NULL THEN
+        RAISE EXCEPTION
+        'Invalid briefing item: an event or insight reference is required.';
+    END IF;
+
+    -- Checks whether event belongs to brief project
+    IF NEW.event_id IS NOT NULL
+       AND NOT EXISTS(
+           SELECT 1
+           FROM event_project
+           WHERE event_id = NEW.event_id
+             AND project_id = v_brief_project_id
+       ) THEN
+        RAISE EXCEPTION
+        'Invalid briefing item: the event must belong to the same project as the daily brief.';
+    END IF;
+
+    -- Checks whether the insight belongs to the brief's project
+    IF NEW.insight_id IS NOT NULL
+       AND NOT EXISTS(
+           SELECT 1
+           FROM insight
+           WHERE insight_id = NEW.insight_id
+             AND project_id = v_brief_project_id
+       ) THEN
+        RAISE EXCEPTION
+        'Invalid briefing item: the insight must belong to the same project as the daily brief.';
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+
+-- Removes old trigger if it exists
+DROP TRIGGER IF EXISTS check_briefing_item_project
+ON briefing_item;
+
+
+-- Creates validation trigger
+CREATE TRIGGER check_briefing_item_project
+BEFORE INSERT OR UPDATE
+ON briefing_item
+FOR EACH ROW
+EXECUTE FUNCTION validate_briefing_item_project();
