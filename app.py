@@ -1,6 +1,4 @@
 import os
-import re
-from pathlib import Path
 from datetime import timedelta
 import numpy as np
 import pandas as pd
@@ -208,36 +206,6 @@ def get_connection():
         return None
 
 
-def load_sql_queries() -> dict:
-    """Load the ten numbered dashboard queries from Database/queries.sql."""
-    sql_path = Path(__file__).resolve().parent / "Database" / "queries.sql"
-    if not sql_path.exists():
-        raise FileNotFoundError(
-            f"Could not find {sql_path}. Keep queries.sql inside the Database folder."
-        )
-
-    source = sql_path.read_text(encoding="utf-8")
-    markers = list(re.finditer(r"(?m)^--\s*(\d+)\s+([^\n]+)", source))
-    queries = {}
-    for index, marker in enumerate(markers):
-        number = int(marker.group(1))
-        section_start = marker.end()
-        section_end = markers[index + 1].start() if index + 1 < len(markers) else len(source)
-        statement = source[section_start:section_end].strip()
-        if statement:
-            queries[number] = statement
-
-    missing = sorted(set(range(1, 11)) - set(queries))
-    if missing:
-        raise ValueError(f"Could not parse query section(s): {missing}. Check the -- 1, -- 2, ... headings.")
-    return queries
-
-
-def fetch_dataframe(cursor, sql: str, params=None) -> pd.DataFrame:
-    cursor.execute(sql, params or None)
-    return pd.DataFrame(cursor.fetchall())
-
-
 @st.cache_data(ttl=120)
 def load_data(window_days: int = 7) -> dict:
     conn = get_connection()
@@ -245,9 +213,7 @@ def load_data(window_days: int = 7) -> dict:
         return build_demo_data(window_days)
 
     try:
-        queries = load_sql_queries()
         with conn.cursor() as cur:
-            # Anchor the dashboard to the latest date represented in the database.
             cur.execute(
                 """
                 SELECT COALESCE(
@@ -258,7 +224,6 @@ def load_data(window_days: int = 7) -> dict:
                 """
             )
             anchor_date = cur.fetchone()["anchor_date"]
-
             if window_days <= 6:
                 target_day = anchor_date - timedelta(days=window_days)
                 start_date = target_day
@@ -269,109 +234,121 @@ def load_data(window_days: int = 7) -> dict:
                 end_exclusive = anchor_date + timedelta(days=1)
                 selected_dates = [start_date + timedelta(days=i) for i in range(window_days)]
 
-            params = (start_date, end_exclusive)
+            cur.execute(
+                """
+                SELECT project_name, status
+                FROM project
+                WHERE LOWER(status) IN ('active', 'in progress', 'in_progress')
+                ORDER BY project_name;
+                """
+            )
+            projects = [r["project_name"] for r in cur.fetchall()]
 
-            # Execute all ten project dashboard queries from Database/queries.sql.
-            q1_kpis = fetch_dataframe(cur, queries[1], params)
-            q2_daily_activity = fetch_dataframe(cur, queries[2], params)
-            q3_project_rows = fetch_dataframe(cur, queries[3])
-            q4_project_activity = fetch_dataframe(cur, queries[4], params)
-            q5_activity_details = fetch_dataframe(cur, queries[5], params)
-            q6_github_details = fetch_dataframe(cur, queries[6], params)
-            q7_slack_decisions = fetch_dataframe(cur, queries[7], params)
-            q8_blockers = fetch_dataframe(cur, queries[8])
-            q9_daily_briefs = fetch_dataframe(cur, queries[9], params)
-            q10_activity_trend = fetch_dataframe(cur, queries[10], params)
+            # Events (normalized from event_type -> source_type)
+            cur.execute(
+                """
+                SELECT
+                    ae.event_id,
+                    CASE
+                        WHEN LOWER(ae.event_type) = 'commit' THEN 'github'
+                        WHEN LOWER(ae.event_type) = 'message' THEN 'slack'
+                        ELSE LOWER(ae.event_type)
+                    END AS source_type,
+                    ae."timestamp",
+                    DATE(ae."timestamp") AS activity_date,
+                    p.project_name
+                FROM activity_event ae
+                JOIN event_project ep ON ae.event_id = ep.event_id
+                JOIN project p ON ep.project_id = p.project_id
+                WHERE ae."timestamp" >= %s AND ae."timestamp" < %s
+                ORDER BY ae."timestamp";
+                """,
+                (start_date, end_exclusive),
+            )
+            df_events = pd.DataFrame(cur.fetchall())
 
-        # Query 5 is backed by activity_details_view; Query 7 is backed by
-        # slack_decisions_view. Use Query 5 as the detailed event source.
-        df_events = q5_activity_details.copy()
-        if not df_events.empty:
-            df_events["activity_date"] = pd.to_datetime(df_events["timestamp"]).dt.date
-            df_events["timestamp"] = pd.to_datetime(df_events["timestamp"])
-            df_events["activity_title"] = df_events["activity_title"].fillna("")
-            df_events["event_id"] = range(1, len(df_events) + 1)
-            df_events.rename(columns={"activity_title": "title"}, inplace=True)
-        else:
-            df_events = pd.DataFrame(columns=["event_id", "source_type", "timestamp", "activity_date", "project_name", "title"])
+            # Daily briefs & synthesized briefing items
+            cur.execute(
+                """
+                SELECT
+                    p.project_name,
+                    db.generated_for_date,
+                    db.summary,
+                    bi.item_order,
+                    bi.narrative AS briefing_item,
+                    CASE
+                        WHEN LOWER(ae.event_type) = 'commit' THEN 'github'
+                        WHEN LOWER(ae.event_type) = 'message' THEN 'slack'
+                        ELSE LOWER(ae.event_type)
+                    END AS source_type,
+                    ae.title AS related_activity,
+                    ae.url AS source_url
+                FROM daily_brief db
+                JOIN project p ON db.project_id = p.project_id
+                LEFT JOIN briefing_item bi ON db.brief_id = bi.brief_id
+                LEFT JOIN activity_event ae ON bi.event_id = ae.event_id
+                WHERE db.generated_for_date >= %s AND db.generated_for_date <= %s
+                ORDER BY db.generated_for_date DESC, p.project_name, bi.item_order;
+                """,
+                (start_date, anchor_date),
+            )
+            df_briefs = pd.DataFrame(cur.fetchall())
 
-        projects = q3_project_rows["project_name"].dropna().tolist() if not q3_project_rows.empty else []
-        project_ids = (
-            dict(zip(q3_project_rows["project_name"], q3_project_rows["project_id"]))
-            if not q3_project_rows.empty else {}
-        )
-        if not projects and not q4_project_activity.empty:
-            projects = q4_project_activity["project_name"].dropna().tolist()
-            project_ids = dict(zip(q4_project_activity["project_name"], q4_project_activity["project_id"]))
+            # Key Slack decisions
+            cur.execute(
+                """
+                SELECT DISTINCT
+                    p.project_name,
+                    i.description AS decision,
+                    i.confidence_score,
+                    DATE(ae."timestamp") AS decision_date
+                FROM insight i
+                JOIN project p ON i.project_id = p.project_id
+                JOIN insight_event ie ON i.insight_id = ie.insight_id
+                JOIN activity_event ae ON ie.event_id = ae.event_id
+                WHERE LOWER(i.insight_type) IN ('decision', 'key_decision')
+                  AND LOWER(ae.event_type) = 'message'
+                  AND ae."timestamp" >= %s AND ae."timestamp" < %s
+                ORDER BY i.confidence_score DESC, decision_date DESC;
+                """,
+                (start_date, end_exclusive),
+            )
+            df_decisions = pd.DataFrame(cur.fetchall())
 
-        # Keep the dashboard's existing display column names.
-        df_briefs = q9_daily_briefs.copy()
-        if not df_briefs.empty:
-            df_briefs["source_type"] = df_briefs.get("related_insight_type", pd.Series(index=df_briefs.index, dtype=object))
-            df_briefs["source_url"] = None
-            df_briefs["summary"] = df_briefs["summary"].fillna("")
+            # Open Blockers & Risks
+            cur.execute(
+                """
+                SELECT
+                    p.project_name,
+                    i.insight_type,
+                    i.description,
+                    i.confidence_score,
+                    DATE(i.created_at) AS created_date
+                FROM insight i
+                JOIN project p ON i.project_id = p.project_id
+                WHERE LOWER(i.insight_type) IN ('blocker', 'issue', 'risk')
+                  AND LOWER(i.status) IN ('open', 'unresolved', 'active')
+                ORDER BY i.confidence_score DESC, i.created_at DESC;
+                """
+            )
+            df_blockers = pd.DataFrame(cur.fetchall())
 
-        df_decisions = q7_slack_decisions.copy()
-        if not df_decisions.empty:
-            df_decisions["decision_date"] = pd.to_datetime(df_decisions["timestamp"]).dt.date
-
-        df_blockers = q8_blockers.copy()
-        if not df_blockers.empty:
-            df_blockers["created_date"] = pd.to_datetime(df_blockers["created_at"]).dt.date
+        if not projects and not df_events.empty:
+            projects = sorted(df_events["project_name"].unique().tolist())
 
         return {
             "is_live": True,
             "anchor_date": anchor_date,
-            "start_date": start_date,
-            "end_exclusive": end_exclusive,
             "all_dates": selected_dates,
             "projects": projects,
-            "project_ids": project_ids,
             "events": df_events,
             "briefs": df_briefs,
             "decisions": df_decisions,
             "blockers": df_blockers,
-            "query_results": {
-                1: q1_kpis,
-                2: q2_daily_activity,
-                3: q3_project_rows,
-                4: q4_project_activity,
-                5: q5_activity_details,
-                6: q6_github_details,
-                7: q7_slack_decisions,
-                8: q8_blockers,
-                9: q9_daily_briefs,
-                10: q10_activity_trend,
-            },
         }
     finally:
         conn.close()
 
-
-@st.cache_data(ttl=120)
-def load_stored_function_results(project_id: int, report_date, start_date, end_date) -> dict:
-    """Call both PostgreSQL functions for the currently selected project."""
-    conn = get_connection()
-    if conn is None:
-        return {"project_summary": pd.DataFrame(), "daily_brief_details": pd.DataFrame()}
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT * FROM get_project_activity_summary(%s, %s, %s);",
-                (project_id, start_date, end_date - timedelta(days=1)),
-            )
-            project_summary = pd.DataFrame(cur.fetchall())
-            cur.execute(
-                "SELECT * FROM get_daily_brief_details(%s, %s);",
-                (project_id, report_date),
-            )
-            daily_brief_details = pd.DataFrame(cur.fetchall())
-        return {
-            "project_summary": project_summary,
-            "daily_brief_details": daily_brief_details,
-        }
-    finally:
-        conn.close()
 
 def build_demo_data(window_days: int = 7) -> dict:
     import datetime as dt
@@ -390,20 +367,15 @@ def build_demo_data(window_days: int = 7) -> dict:
                     "project_name": projects[i % len(projects)],
                 }
             )
-    empty_results = {number: pd.DataFrame() for number in range(1, 11)}
     return {
         "is_live": False,
         "anchor_date": anchor,
-        "start_date": all_dates[0] if all_dates else anchor,
-        "end_exclusive": anchor + timedelta(days=1),
         "all_dates": all_dates,
         "projects": projects,
-        "project_ids": {},
         "events": pd.DataFrame(ev_rows),
         "briefs": pd.DataFrame(),
         "decisions": pd.DataFrame(),
         "blockers": pd.DataFrame(),
-        "query_results": empty_results,
     }
 
 
@@ -594,47 +566,6 @@ view_tab = st.segmented_control(
 
 visible_projs = projects if selected_project == "All Active Projects" else [selected_project]
 
-
-# Call both stored functions for the selected project (or the first active project).
-function_project_name = selected_project if selected_project != "All Active Projects" else (projects[0] if projects else None)
-function_project_id = data["project_ids"].get(function_project_name) if function_project_name else None
-function_results = {"project_summary": pd.DataFrame(), "daily_brief_details": pd.DataFrame()}
-if data["is_live"] and function_project_id is not None:
-    function_results = load_stored_function_results(
-        int(function_project_id),
-        data["anchor_date"],
-        data["start_date"],
-        data["end_exclusive"],
-    )
-
-with st.expander("Database Query Results (Queries 1–10)", expanded=False):
-    query_titles = {
-        1: "Dashboard KPIs", 2: "Daily Activity", 3: "Projects Currently In Progress",
-        4: "Project-wise Activity", 5: "Activity Details (activity_details_view)",
-        6: "GitHub Commit Details", 7: "Slack Decisions (slack_decisions_view)",
-        8: "Blockers and Unresolved Issues", 9: "Daily Briefing Details", 10: "Sixty Day Activity Trend",
-    }
-    for query_number, query_title in query_titles.items():
-        result_df = data["query_results"].get(query_number, pd.DataFrame())
-        st.markdown(f"**Query {query_number}: {query_title}**")
-        if result_df is not None and not result_df.empty:
-            st.dataframe(result_df, hide_index=True, use_container_width=True)
-        else:
-            st.caption("No rows returned for this selection/date range.")
-
-with st.expander("Stored PostgreSQL Function Results", expanded=False):
-    st.caption("Both stored functions are called for the selected project (or the first active project).")
-    st.markdown("**Function 1 — get_project_activity_summary()**")
-    if not function_results["project_summary"].empty:
-        st.dataframe(function_results["project_summary"], hide_index=True, use_container_width=True)
-    else:
-        st.caption("No project summary returned, or no active project is available.")
-    st.markdown("**Function 2 — get_daily_brief_details()**")
-    if not function_results["daily_brief_details"].empty:
-        st.dataframe(function_results["daily_brief_details"], hide_index=True, use_container_width=True)
-    else:
-        st.caption("No daily brief details exist for this project and report date.")
-
 if view_tab == "Analytics Overview":
     # Row 1: Stacked Area + Signal Bridge Waterfall
     c_area, c_bridge = st.columns([1.45, 1])
@@ -795,16 +726,13 @@ elif view_tab == "Synthesized Briefings":
                 p_name = row["project_name"]
                 bg_c, fg_c = pill_colors(p_name, color_map)
                 d_str = pd.to_datetime(row["generated_for_date"]).strftime("%b %d")
-                related_activity = str(row.get("related_activity") or "").strip()
-                related_insight = str(row.get("related_insight_type") or "").strip()
-                context_parts = []
-                if related_activity:
-                    context_parts.append(f"Activity: {related_activity}")
-                if related_insight:
-                    context_parts.append(f"Insight: {related_insight}")
-                context_html = (
-                    f'<div style="color:#71717a;font-size:0.76rem;margin-top:6px;">{" · ".join(context_parts)}</div>'
-                    if context_parts else ""
+                raw_val = row.get("source_type")
+                src_raw = str(raw_val).upper() if pd.notna(raw_val) and str(raw_val).strip() else "EVENT"
+                url_raw = str(row.get("source_url") or "").strip()
+                link_html = (
+                    f'<a href="{url_raw}" target="_blank" rel="noopener noreferrer" style="color:#818cf8;text-decoration:none;font-size:0.78rem;font-weight:500;">Source: {src_raw} &rarr;</a>'
+                    if url_raw.startswith(("http://", "https://"))
+                    else f'<span style="color:#71717a;font-size:0.78rem;">Source: {src_raw}</span>'
                 )
                 st.markdown(
                     f"""
@@ -814,7 +742,7 @@ elif view_tab == "Synthesized Briefings":
                             <span style="font-size:0.76rem;color:#71717a;">{d_str}</span>
                         </div>
                         <div class="brief-text">{row['briefing_item']}</div>
-                        {context_html}
+                        <div style="text-align:right;">{link_html}</div>
                     </div>
                     """,
                     unsafe_allow_html=True,
