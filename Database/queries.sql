@@ -16,7 +16,7 @@ SELECT
         WHERE event_type = 'message'
     ) AS slack_messages
 FROM activity_event
--- %s are parameters for the start and end date of 7-day period and they will be taken from the backend
+-- added parameters for the start and end date of 7-day period and they will be taken from the backend
 WHERE "timestamp" >= %s 
   AND "timestamp" < %s;
 
