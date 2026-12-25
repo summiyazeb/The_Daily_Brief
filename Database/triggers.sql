@@ -1,0 +1,145 @@
+
+-- TRIGGER 1
+-- ACTIVITY SOURCE VALIDATION
+-- Ensures every activity has correct platform specific detail record
+
+BEGIN;
+
+-- Removes the three old triggers before recreating them if they already exist
+DROP TRIGGER IF EXISTS check_activity_source
+ON activity_event;
+
+DROP TRIGGER IF EXISTS check_github_activity_source
+ON github_commit_detail;
+
+DROP TRIGGER IF EXISTS check_slack_activity_source
+ON slack_message_detail;
+
+
+-- FUNCTION validate_activity_source
+
+CREATE OR REPLACE FUNCTION validate_activity_source()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_event_id BIGINT;
+    v_event_ids BIGINT[];
+    v_platform VARCHAR(20);
+    v_has_github BOOLEAN;
+    v_has_slack BOOLEAN;
+BEGIN
+
+    -- Identifies affected event IDs
+    -- using TG_OP ( a postgre trigger variable)
+    -- using arrays to store event IDs that we need to check
+    IF TG_OP = 'DELETE' THEN
+        v_event_ids := ARRAY[OLD.event_id];
+
+    ELSIF TG_OP = 'UPDATE' THEN
+        v_event_ids := ARRAY[OLD.event_id, NEW.event_id];
+
+    ELSE
+        v_event_ids := ARRAY[NEW.event_id];
+    END IF;
+
+
+    -- Validate every affected activity.
+    FOREACH v_event_id IN ARRAY v_event_ids
+    LOOP
+
+        -- Get platform from external account
+        SELECT ea.platform
+        INTO v_platform
+        FROM activity_event ae
+        JOIN external_account ea
+            ON ae.account_id = ea.account_id
+        WHERE ae.event_id = v_event_id;
+
+        -- Skip if the activity was deleted
+        IF NOT FOUND THEN
+            CONTINUE;
+        END IF;
+
+
+        -- Check for GitHub specific details
+        SELECT EXISTS(
+            SELECT 1 -- tells postgre to check only 1 matching row
+            FROM github_commit_detail
+            WHERE event_id = v_event_id
+        )
+        INTO v_has_github;
+
+
+        -- Check for Slack specific details
+        SELECT EXISTS(
+            SELECT 1 
+            FROM slack_message_detail
+            WHERE event_id = v_event_id
+        )
+        INTO v_has_slack;
+
+
+        -- GitHub activities must have GitHub details only
+        IF v_platform = 'github'
+           AND (NOT v_has_github OR v_has_slack) THEN
+
+            RAISE EXCEPTION
+            'Invalid GitHub activity %. It must have GitHub details only.',
+            v_event_id;
+
+
+        -- Slack activities must have Slack details only
+        ELSIF v_platform = 'slack'
+           AND (NOT v_has_slack OR v_has_github) THEN
+
+            RAISE EXCEPTION
+            'Invalid Slack activity %. It must have Slack details only.',
+            v_event_id;
+
+        END IF;
+
+    END LOOP;
+
+    -- AFTER constraint trigger functions return NULL
+    RETURN NULL;
+
+END;
+$$ LANGUAGE plpgsql;
+
+
+
+-- TRIGGER A 
+-- ACTIVITY EVENT
+
+CREATE CONSTRAINT TRIGGER check_activity_source
+AFTER INSERT OR UPDATE OR DELETE
+ON activity_event
+DEFERRABLE INITIALLY DEFERRED -- waits till transaction commit
+FOR EACH ROW
+EXECUTE FUNCTION validate_activity_source();
+
+
+-- TRIGGER B 
+-- GITHUB DETAILS
+
+CREATE CONSTRAINT TRIGGER check_github_activity_source
+AFTER INSERT OR UPDATE OR DELETE
+ON github_commit_detail
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION validate_activity_source();
+
+
+-- TRIGGER C
+-- SLACK DETAILS
+
+CREATE CONSTRAINT TRIGGER check_slack_activity_source
+AFTER INSERT OR UPDATE OR DELETE
+ON slack_message_detail
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION validate_activity_source();
+
+COMMIT;
+
+-- END OF TRIGGER 1
+
