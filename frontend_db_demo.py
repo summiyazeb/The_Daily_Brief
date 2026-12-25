@@ -412,7 +412,39 @@ def pill_colors(project_name: str, color_map: dict):
     r, g, b = tuple(int(hex_c[i : i + 2], 16) for i in (0, 2, 4))
     return f"rgba({r},{g},{b},0.18)", f"#{hex_c}"
 
-
+def render_styled_table(df: pd.DataFrame):
+    """Render a dark-themed HTML table with a lighter indigo-tinted header."""
+    if df is None or df.empty:
+        return
+    styled_html = (
+        df.style
+        .set_table_attributes('style="width:100%; border-collapse:collapse; font-size:0.82rem; border-radius:8px; overflow:hidden; margin-bottom:0.8rem;"')
+        .set_table_styles([
+            {"selector": "thead th", "props": [
+                ("background-color", "#1e2336"),   # lighter slate-indigo header
+                ("color", "#a5b4fc"),              # soft indigo header text
+                ("font-weight", "600"),
+                ("text-align", "left"),
+                ("padding", "8px 12px"),
+                ("border-bottom", "1px solid #2e354d"),
+            ]},
+            {"selector": "tbody td", "props": [
+                ("background-color", "#0f1219"),
+                ("color", "#e4e4e7"),
+                ("padding", "7px 12px"),
+                ("border-bottom", "1px solid #1b202d"),
+            ]},
+            {"selector": "tbody tr:nth-child(even) td", "props": [
+                ("background-color", "#131722"),   # subtle alternating row tint
+            ]},
+            {"selector": "tbody tr:hover td", "props": [
+                ("background-color", "#191e2c"),
+            ]},
+        ])
+        .hide(axis="index")
+        .to_html()
+    )
+    st.markdown(styled_html, unsafe_allow_html=True)
 # ---------------------------------------------------------
 # 3. TOP HEADER (Keeping Your Preferred Style)
 # ---------------------------------------------------------
@@ -618,7 +650,7 @@ with st.expander("Database Query Results (Queries 1–10)", expanded=False):
         result_df = data["query_results"].get(query_number, pd.DataFrame())
         st.markdown(f"**Query {query_number}: {query_title}**")
         if result_df is not None and not result_df.empty:
-            st.dataframe(result_df, hide_index=True, use_container_width=True)
+            render_styled_table(result_df)
         else:
             st.caption("No rows returned for this selection/date range.")
 
@@ -626,14 +658,35 @@ with st.expander("Stored PostgreSQL Function Results", expanded=False):
     st.caption("Both stored functions are called for the selected project (or the first active project).")
     st.markdown("**Function 1 — get_project_activity_summary()**")
     if not function_results["project_summary"].empty:
-        st.dataframe(function_results["project_summary"], hide_index=True, use_container_width=True)
+        with st.expander("Stored PostgreSQL Function Results", expanded=False):
+            st.caption("Both stored functions are called for the selected project (or the first active project).")
+            st.markdown("**Function 1 — get_project_activity_summary()**")
+            if not function_results["project_summary"].empty:
+                render_styled_table(function_results["project_summary"])
+            else:
+                st.caption("No project summary returned, or no active project is available.")
+            st.markdown("**Function 2 — get_daily_brief_details()**")
+            if not function_results["daily_brief_details"].empty:
+                render_styled_table(function_results["daily_brief_details"])
+            else:
+                st.caption("No daily brief details exist for this project and report date.")
     else:
         st.caption("No project summary returned, or no active project is available.")
     st.markdown("**Function 2 — get_daily_brief_details()**")
     if not function_results["daily_brief_details"].empty:
-        st.dataframe(function_results["daily_brief_details"], hide_index=True, use_container_width=True)
-    else:
-        st.caption("No daily brief details exist for this project and report date.")
+      
+        with st.expander("Stored PostgreSQL Function Results", expanded=False):
+            st.caption("Both stored functions are called for the selected project (or the first active project).")
+            st.markdown("**Function 1 — get_project_activity_summary()**")
+            if not function_results["project_summary"].empty:
+                render_styled_table(function_results["project_summary"])
+            else:
+                st.caption("No project summary returned, or no active project is available.")
+            st.markdown("**Function 2 — get_daily_brief_details()**")
+            if not function_results["daily_brief_details"].empty:
+                render_styled_table(function_results["daily_brief_details"])
+            else:
+                st.caption("No daily brief details exist for this project and report date.")
 
 if view_tab == "Analytics Overview":
     # Row 1: Stacked Area + Signal Bridge Waterfall
