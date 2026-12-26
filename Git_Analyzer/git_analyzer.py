@@ -71,7 +71,7 @@ def _generate_ai_summary(repo_name: str, meaningful_commits: list[dict], contrib
         f"- [{c['timestamp'][:10]}] {c['actor']}: {c['title']}"
         for c in meaningful_commits[:20]
     )
-    top_contribs = ", ".join(f"{c['username']} ({c['contributions']})" for c in contributors[:5])
+    top_contribs = ", ".join(f"{c.get('login') or c.get('username', 'Unknown')} ({c['contributions']})" for c in contributors[:5])
 
     prompt = (
         f"Summarize the recent engineering progress for repository '{repo_name}' in exactly 3 concise bullet points. "
@@ -106,7 +106,7 @@ def analyze_repository(owner: str, repo: str, include_ai: bool = True) -> dict:
 
     contrib_resp = requests.get(f"{base_url}/contributors", headers=headers, params={"per_page": 20}, timeout=15)
     contributors = [
-        {"username": c["login"], "contributions": c["contributions"]}
+        {"login": c["login"], "contributions": c["contributions"]}
         for c in (contrib_resp.json() if contrib_resp.ok else [])
     ]
 
@@ -120,8 +120,8 @@ def analyze_repository(owner: str, repo: str, include_ai: bool = True) -> dict:
 
         commit_data = item["commit"]
         author_name = (
-            (item.get("author") or {}).get("login")
-            or commit_data["author"]["name"]
+            (commit_data.get("author") or {}).get("name")
+            or (item.get("author") or {}).get("login")
             or "Unknown"
         )
         author_counter[author_name] += 1
