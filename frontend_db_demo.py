@@ -477,38 +477,15 @@ def pill_colors(project_name: str, color_map: dict):
     return f"rgba({r},{g},{b},0.18)", f"#{hex_c}"
 
 def render_styled_table(df: pd.DataFrame):
-    """Render a dark-themed HTML table with a lighter indigo-tinted header."""
+    """Render query results using Streamlit's native interactive table."""
     if df is None or df.empty:
         return
-    styled_html = (
-        df.style
-        .set_table_attributes('style="width:100%; border-collapse:collapse; font-size:0.82rem; border-radius:8px; overflow:hidden; margin-bottom:0.8rem;"')
-        .set_table_styles([
-            {"selector": "thead th", "props": [
-                ("background-color", "#1e2336"),   # lighter slate-indigo header
-                ("color", "#a5b4fc"),              # soft indigo header text
-                ("font-weight", "600"),
-                ("text-align", "left"),
-                ("padding", "8px 12px"),
-                ("border-bottom", "1px solid #2e354d"),
-            ]},
-            {"selector": "tbody td", "props": [
-                ("background-color", "#0f1219"),
-                ("color", "#e4e4e7"),
-                ("padding", "7px 12px"),
-                ("border-bottom", "1px solid #1b202d"),
-            ]},
-            {"selector": "tbody tr:nth-child(even) td", "props": [
-                ("background-color", "#131722"),   # subtle alternating row tint
-            ]},
-            {"selector": "tbody tr:hover td", "props": [
-                ("background-color", "#191e2c"),
-            ]},
-        ])
-        .hide(axis="index")
-        .to_html()
+
+    st.dataframe(
+        df,
+        use_container_width=True,
+        hide_index=True
     )
-    st.markdown(styled_html, unsafe_allow_html=True)
 # ---------------------------------------------------------
 # 3. TOP HEADER (Keeping Your Preferred Style)
 # ---------------------------------------------------------
