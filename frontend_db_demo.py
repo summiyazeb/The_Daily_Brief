@@ -347,29 +347,69 @@ def load_data(window_days: int = 7) -> dict:
     finally:
         conn.close()
 
-
 @st.cache_data(ttl=120)
-def load_stored_function_results(project_id: int, report_date, start_date, end_date) -> dict:
-    """Call both PostgreSQL functions for the currently selected project."""
+def load_stored_function_results(
+    project_id: int, report_date, start_date, end_date
+) -> dict:
+
     conn = get_connection()
+
     if conn is None:
-        return {"project_summary": pd.DataFrame(), "daily_brief_details": pd.DataFrame()}
+        return {
+            "project_summary": pd.DataFrame(),
+            "daily_brief_details": pd.DataFrame()
+        }
+
     try:
         with conn.cursor() as cur:
+
+            # Function 1: Project Activity Summary
             cur.execute(
-                "SELECT * FROM get_project_activity_summary(%s, %s, %s);",
-                (project_id, start_date, end_date - timedelta(days=1)),
+                """
+                SELECT *
+                FROM get_project_activity_summary(%s, %s, %s);
+                """,
+                (
+                    project_id,
+                    start_date,
+                    end_date - timedelta(days=1)
+                ),
             )
+
             project_summary = pd.DataFrame(cur.fetchall())
+
+            # Find the latest daily brief date for this project.
             cur.execute(
-                "SELECT * FROM get_daily_brief_details(%s, %s);",
-                (project_id, report_date),
+                """
+                SELECT MAX(generated_for_date) AS report_date
+                FROM daily_brief
+                WHERE project_id = %s;
+                """,
+                (project_id,),
             )
-            daily_brief_details = pd.DataFrame(cur.fetchall())
+
+            result = cur.fetchone()
+            latest_report_date = result["report_date"]
+
+            # Function 2: Daily Brief Details
+            if latest_report_date is not None:
+                cur.execute(
+                    """
+                    SELECT *
+                    FROM get_daily_brief_details(%s, %s);
+                    """,
+                    (project_id, latest_report_date),
+                )
+
+                daily_brief_details = pd.DataFrame(cur.fetchall())
+            else:
+                daily_brief_details = pd.DataFrame()
+
         return {
             "project_summary": project_summary,
             "daily_brief_details": daily_brief_details,
         }
+
     finally:
         conn.close()
 
@@ -459,6 +499,7 @@ period_options = {
     "Last 7 Days": 7,
     "Last 14 Days": 14,
     "Last 30 Days": 30,
+    "Last 60 Days": 60,
 }
 default_period_label = st.query_params.get("period", "Last 7 Days")
 if default_period_label not in period_options:
@@ -627,14 +668,27 @@ view_tab = st.segmented_control(
 visible_projs = projects if selected_project == "All Active Projects" else [selected_project]
 
 
-# Call both stored functions for the selected project (or the first active project).
-function_project_name = selected_project if selected_project != "All Active Projects" else (projects[0] if projects else None)
-function_project_id = data["project_ids"].get(function_project_name) if function_project_name else None
-function_results = {"project_summary": pd.DataFrame(), "daily_brief_details": pd.DataFrame()}
+# Call both stored functions for the selected project.
+function_project_name = (
+    selected_project
+    if selected_project != "All Active Projects"
+    else (projects[0] if projects else None)
+)
+
+function_project_id = (
+    data["project_ids"].get(function_project_name)
+    if function_project_name else None
+)
+
+function_results = {
+    "project_summary": pd.DataFrame(),
+    "daily_brief_details": pd.DataFrame()
+}
+
 if data["is_live"] and function_project_id is not None:
     function_results = load_stored_function_results(
         int(function_project_id),
-        data["anchor_date"],
+        None,
         data["start_date"],
         data["end_exclusive"],
     )
@@ -655,39 +709,26 @@ with st.expander("Database Query Results (Queries 1–10)", expanded=False):
             st.caption("No rows returned for this selection/date range.")
 
 with st.expander("Stored PostgreSQL Function Results", expanded=False):
-    st.caption("Both stored functions are called for the selected project (or the first active project).")
-    st.markdown("**Function 1 — get_project_activity_summary()**")
-    if not function_results["project_summary"].empty:
-        with st.expander("Stored PostgreSQL Function Results", expanded=False):
-            st.caption("Both stored functions are called for the selected project (or the first active project).")
-            st.markdown("**Function 1 — get_project_activity_summary()**")
-            if not function_results["project_summary"].empty:
-                render_styled_table(function_results["project_summary"])
-            else:
-                st.caption("No project summary returned, or no active project is available.")
-            st.markdown("**Function 2 — get_daily_brief_details()**")
-            if not function_results["daily_brief_details"].empty:
-                render_styled_table(function_results["daily_brief_details"])
-            else:
-                st.caption("No daily brief details exist for this project and report date.")
-    else:
-        st.caption("No project summary returned, or no active project is available.")
-    st.markdown("**Function 2 — get_daily_brief_details()**")
-    if not function_results["daily_brief_details"].empty:
-      
-        with st.expander("Stored PostgreSQL Function Results", expanded=False):
-            st.caption("Both stored functions are called for the selected project (or the first active project).")
-            st.markdown("**Function 1 — get_project_activity_summary()**")
-            if not function_results["project_summary"].empty:
-                render_styled_table(function_results["project_summary"])
-            else:
-                st.caption("No project summary returned, or no active project is available.")
-            st.markdown("**Function 2 — get_daily_brief_details()**")
-            if not function_results["daily_brief_details"].empty:
-                render_styled_table(function_results["daily_brief_details"])
-            else:
-                st.caption("No daily brief details exist for this project and report date.")
 
+    st.caption(
+        "Results from the two PostgreSQL functions "
+        "for the selected project."
+    )
+
+    st.markdown("**Function 1 — Project Activity Summary**")
+
+    if not function_results["project_summary"].empty:
+        render_styled_table(function_results["project_summary"])
+    else:
+        st.info("No project activity summary returned.")
+
+    st.markdown("**Function 2 — Daily Brief Details**")
+
+    if not function_results["daily_brief_details"].empty:
+        render_styled_table(function_results["daily_brief_details"])
+    else:
+        st.info("No daily brief details exist for this project.")
+        
 if view_tab == "Analytics Overview":
     # Row 1: Stacked Area + Signal Bridge Waterfall
     c_area, c_bridge = st.columns([1.45, 1])
