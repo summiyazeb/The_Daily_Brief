@@ -228,7 +228,9 @@ ORDER BY activity_week, p.project_name, platform;
 -- 11 PROJECTS PERFORMING ABOVE COMPANY AVERAGE
 -- =====================================================
 
--- Get the total activities for each project on the selected date
+-- Calculate total activities for each project
+-- during the selected dashboard date range.
+
 SELECT
     p.project_id,
     p.project_name,
@@ -236,24 +238,23 @@ SELECT
 
 FROM project p
 
--- Connect projects with their events
 LEFT JOIN event_project ep
     ON p.project_id = ep.project_id
 
--- Get activities recorded on the selected date
 LEFT JOIN activity_event ae
     ON ep.event_id = ae.event_id
     AND ae."timestamp" >= %s
-    AND ae."timestamp" < (%s + INTERVAL '1 day')
+    AND ae."timestamp" < %s
 
--- Group activities by project
-GROUP BY p.project_id, p.project_name
+GROUP BY
+    p.project_id,
+    p.project_name
 
--- Show projects with activities above the average
+-- Compare each project's activity with the average
+-- activity across all projects during the same range.
 HAVING COUNT(ae.event_id) > (
     SELECT AVG(total_activities)
     FROM (
-        -- Calculate the total activities for every project
         SELECT
             p2.project_id,
             COUNT(ae2.event_id) AS total_activities
@@ -266,18 +267,14 @@ HAVING COUNT(ae.event_id) > (
         LEFT JOIN activity_event ae2
             ON ep2.event_id = ae2.event_id
             AND ae2."timestamp" >= %s
-            AND ae2."timestamp" < (%s + INTERVAL '1 day')
+            AND ae2."timestamp" < %s
 
         GROUP BY p2.project_id
 
     ) AS project_activity
 )
 
--- Display projects with the highest activity first
 ORDER BY total_activities DESC;
-
-
-
 
 -- =====================================================
 -- 12 PROJECTS THAT HAVE RECENTLY BECOME INACTIVE

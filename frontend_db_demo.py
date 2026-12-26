@@ -209,7 +209,7 @@ def get_connection():
 
 
 def load_sql_queries() -> dict:
-    """Load the ten numbered dashboard queries from Database/queries.sql."""
+    """Load the twelve numbered dashboard queries from Database/queries.sql."""
     sql_path = Path(__file__).resolve().parent / "Database" / "queries.sql"
     if not sql_path.exists():
         raise FileNotFoundError(
@@ -227,7 +227,7 @@ def load_sql_queries() -> dict:
         if statement:
             queries[number] = statement
 
-    missing = sorted(set(range(1, 11)) - set(queries))
+    missing = sorted(set(range(1, 13)) - set(queries))
     if missing:
         raise ValueError(f"Could not parse query section(s): {missing}. Check the -- 1, -- 2, ... headings.")
     return queries
@@ -282,6 +282,28 @@ def load_data(window_days: int = 7) -> dict:
             q8_blockers = fetch_dataframe(cur, queries[8])
             q9_daily_briefs = fetch_dataframe(cur, queries[9], params)
             q10_activity_trend = fetch_dataframe(cur, queries[10], params)
+            # Query 11: Projects performing above the average activity.
+            q11_above_average = fetch_dataframe(
+                cur,
+                queries[11],
+                (
+                    start_date,
+                    end_exclusive,
+                    start_date,
+                    end_exclusive
+                )
+            )
+
+            # Query 12: Projects that recently became inactive.
+            q12_inactive = fetch_dataframe(
+                cur,
+                queries[12],
+                (
+                    anchor_date, anchor_date,
+                    anchor_date, anchor_date,
+                    anchor_date, anchor_date
+                )
+            )
 
         # Query 5 is backed by activity_details_view; Query 7 is backed by
         # slack_decisions_view. Use Query 5 as the detailed event source.
@@ -342,6 +364,8 @@ def load_data(window_days: int = 7) -> dict:
                 8: q8_blockers,
                 9: q9_daily_briefs,
                 10: q10_activity_trend,
+                11: q11_above_average,
+                12: q12_inactive,
             },
         }
     finally:
@@ -430,7 +454,7 @@ def build_demo_data(window_days: int = 7) -> dict:
                     "project_name": projects[i % len(projects)],
                 }
             )
-    empty_results = {number: pd.DataFrame() for number in range(1, 11)}
+    empty_results = {number: pd.DataFrame() for number in range(1, 13)}
     return {
         "is_live": False,
         "anchor_date": anchor,
@@ -693,12 +717,14 @@ if data["is_live"] and function_project_id is not None:
         data["end_exclusive"],
     )
 
-with st.expander("Database Query Results (Queries 1–10)", expanded=False):
+with st.expander("Database Query Results (Queries 1–12)", expanded=False):
     query_titles = {
         1: "Dashboard KPIs", 2: "Daily Activity", 3: "Projects Currently In Progress",
         4: "Project-wise Activity", 5: "Activity Details (activity_details_view)",
         6: "GitHub Commit Details", 7: "Slack Decisions (slack_decisions_view)",
         8: "Blockers and Unresolved Issues", 9: "Daily Briefing Details", 10: "Sixty Day Activity Trend",
+        11: "Projects Performing Above Company Average",
+        12: "Projects That Have Recently Become Inactive",
     }
     for query_number, query_title in query_titles.items():
         result_df = data["query_results"].get(query_number, pd.DataFrame())
