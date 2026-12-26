@@ -235,8 +235,8 @@ OVERRIDING SYSTEM VALUE VALUES
 INSERT INTO insight
 (insight_id, project_id, insight_type, description, confidence_score, status, created_at, resolved_at)
 OVERRIDING SYSTEM VALUE VALUES
-(1, 1, 'progress', 'Login feature has been implemented', 0.95, 'open', '2026-11-01', NULL),
-(2, 2, 'issue', 'Task status bug was identified and fixed', 0.90, 'resolved', '2026-11-02', '2026-11-03'),
+(1, 1, 'decision','The team decided to prioritize the login feature improvements.',0.95, 'open', '2026-11-01', NULL),
+(2, 2, 'issue','The task status synchronization issue is still unresolved and needs attention.',0.90, 'open', '2026-11-02', NULL),
 (3, 3, 'progress', 'Review page improvements are underway', 0.92, 'open', '2026-11-03', NULL),
 (4, 4, 'progress', 'Student profile page was added', 0.88, 'open', '2026-11-04', NULL),
 (5, 5, 'progress', 'Messaging functionality was improved', 0.91, 'open', '2026-11-05', NULL),
@@ -248,7 +248,7 @@ OVERRIDING SYSTEM VALUE VALUES
 
 -- 18. INSIGHT_EVENT (10 records)
 INSERT INTO insight_event (insight_id, event_id) VALUES
-(1, 1), (2, 2), (3, 3), (4, 4), (5, 5),
+(1, 11), (2, 2), (3, 3), (4, 4), (5, 5),
 (6, 6), (7, 7), (8, 8), (9, 9), (10, 10);
 
 -- 19. DAILY_BRIEF (10 records)
