@@ -1,288 +1,196 @@
--- Transaction 1
--- Inserting A Slack Message
--- Transaction 1: Inserts a new Slack message and creates its associated thread, message details, and project link.
+-- TRANSACTION 1: Insert a Slack message with its thread,
+-- message details and project link
 BEGIN;
+DO $$
+DECLARE
+    v_account BIGINT;
+    v_channel BIGINT;
+    v_project BIGINT;
+    v_event   BIGINT;
+    v_thread  BIGINT;
+BEGIN
+    IF EXISTS (SELECT 1 FROM activity_event
+               WHERE external_event_id = 'SLACK-DEMO-20261225-001') THEN
+        RAISE NOTICE 'Demo Slack message already exists. Skipping.';
+        RETURN;
+    END IF;
 
-WITH new_event AS (
-    INSERT INTO activity_event (
-        account_id,
-        external_event_id,
-        event_type,
-        title,
-        details,
-        timestamp,
-        url
-    )
-    SELECT
-        account_id,
-        'SLACK-DEMO-20261225-001',
-        'message',
-        'Completed dashboard improvements',
-        'The team discussed the latest dashboard improvements.',
-        CURRENT_TIMESTAMP,
-        NULL
-    FROM external_account
-    WHERE username = 'ali_slack'
-      AND platform = 'slack'
-    RETURNING event_id, timestamp
-),
+    SELECT account_id INTO STRICT v_account FROM external_account
+    WHERE username = 'ali_slack' AND platform = 'slack';
+    SELECT channel_id INTO STRICT v_channel FROM channel
+    WHERE channel_name = 'daily-brief-updates';
+    SELECT project_id INTO STRICT v_project FROM project
+    WHERE project_name = 'Daily Brief';
 
-new_thread AS (
-    INSERT INTO slack_thread (
-        channel_id,
-        root_event_id,
-        thread_timestamp
-    )
-    SELECT
-        c.channel_id,
-        e.event_id,
-        e.timestamp
-    FROM new_event e
-    CROSS JOIN channel c
-    WHERE c.channel_name = 'daily-brief-updates'
-    RETURNING thread_id, root_event_id
-),
+    INSERT INTO activity_event
+        (account_id, external_event_id, event_type, title, details, "timestamp")
+    VALUES
+        (v_account, 'SLACK-DEMO-20261225-001', 'message',
+         'Completed dashboard improvements',
+         'The team discussed the latest dashboard improvements.',
+         CURRENT_TIMESTAMP)
+    RETURNING event_id INTO v_event;
 
-new_detail AS (
-    INSERT INTO slack_message_detail (
-        event_id,
-        thread_id,
-        reply_to_event_id,
-        message_timestamp
-    )
-    SELECT
-        e.event_id,
-        t.thread_id,
-        NULL,
-        e.timestamp
-    FROM new_event e
-    CROSS JOIN new_thread t
-    RETURNING event_id
-),
+    INSERT INTO slack_thread (channel_id, root_event_id, thread_timestamp)
+    VALUES (v_channel, v_event, CURRENT_TIMESTAMP)
+    RETURNING thread_id INTO v_thread;
 
-new_project_link AS (
+    INSERT INTO slack_message_detail (event_id, thread_id, message_timestamp)
+    VALUES (v_event, v_thread, CURRENT_TIMESTAMP);
+
     INSERT INTO event_project (event_id, project_id)
-    SELECT e.event_id, p.project_id
-    FROM new_event e
-    CROSS JOIN project p
-    WHERE p.project_name = 'Daily Brief'
-    RETURNING event_id
-)
-
-SELECT
-    e.event_id,
-    t.thread_id,
-    d.event_id AS message_detail_event_id,
-    l.event_id AS linked_event_id
-FROM new_event e
-CROSS JOIN new_thread t
-CROSS JOIN new_detail d
-CROSS JOIN new_project_link l;
-
+    VALUES (v_event, v_project);
+END $$;
 COMMIT;
 
--- Transaction 2
--- Inserting a Github commit
--- Records a new GitHub commit along with its commit details and associated project link.
+
+-- TRANSACTION 2: Record a GitHub commit with its details
+-- and project link
 BEGIN;
+DO $$
+DECLARE
+    v_account BIGINT;
+    v_repo    BIGINT;
+    v_url     TEXT;
+    v_project BIGINT;
+    v_event   BIGINT;
+BEGIN
+    SELECT repository_id, repository_url INTO STRICT v_repo, v_url
+    FROM repository WHERE repository_name = 'daily-brief';
 
-WITH new_event AS (
-    INSERT INTO activity_event (
-        account_id,
-        external_event_id,
-        event_type,
-        title,
-        details,
-        timestamp,
-        url
-    )
-    SELECT
-        ea.account_id,
-        'GITHUB-DEMO-20261225-001',
-        'commit',
-        'Improved dashboard performance',
-        'Optimized database queries and improved dashboard loading.',
-        CURRENT_TIMESTAMP,
-        r.repository_url || '/commit/demo-20261225-001'
-    FROM external_account ea
-    CROSS JOIN repository r
-    WHERE ea.username = 'ali_github'
-      AND ea.platform = 'github'
-      AND r.repository_name = 'daily-brief'
-    RETURNING event_id
-),
+    IF EXISTS (SELECT 1 FROM github_commit_detail
+               WHERE repository_id = v_repo
+                 AND commit_sha = 'demo-commit-20261225-001') THEN
+        RAISE NOTICE 'Demo commit already exists. Skipping.';
+        RETURN;
+    END IF;
 
-new_commit_detail AS (
-    INSERT INTO github_commit_detail (
-        event_id,
-        repository_id,
-        commit_sha,
-        branch_name,
-        additions,
-        deletions
-    )
-    SELECT
-        e.event_id,
-        r.repository_id,
-        'demo-commit-20261225-001',
-        'main',
-        25,
-        8
-    FROM new_event e
-    CROSS JOIN repository r
-    WHERE r.repository_name = 'daily-brief'
-    RETURNING event_id
-),
+    SELECT account_id INTO STRICT v_account FROM external_account
+    WHERE username = 'ali_github' AND platform = 'github';
+    SELECT project_id INTO STRICT v_project FROM project
+    WHERE project_name = 'Daily Brief';
 
-new_project_link AS (
+    INSERT INTO activity_event
+        (account_id, external_event_id, event_type, title, details, "timestamp", url)
+    VALUES
+        (v_account, 'GITHUB-DEMO-20261225-001', 'commit',
+         'Improved dashboard performance',
+         'Optimized database queries and improved dashboard loading.',
+         CURRENT_TIMESTAMP, v_url || '/commit/demo-20261225-001')
+    RETURNING event_id INTO v_event;
+
+    INSERT INTO github_commit_detail
+        (event_id, repository_id, commit_sha, branch_name, additions, deletions)
+    VALUES
+        (v_event, v_repo, 'demo-commit-20261225-001', 'main', 25, 8);
+
     INSERT INTO event_project (event_id, project_id)
-    SELECT e.event_id, p.project_id
-    FROM new_event e
-    CROSS JOIN project p
-    WHERE p.project_name = 'Daily Brief'
-    RETURNING event_id
-)
-
-SELECT
-    e.event_id,
-    d.event_id AS commit_detail_event_id,
-    l.event_id AS linked_event_id
-FROM new_event e
-CROSS JOIN new_commit_detail d
-CROSS JOIN new_project_link l;
-
+    VALUES (v_event, v_project);
+END $$;
 COMMIT;
 
--- Transaction 3
--- Generating a daily brief
--- Generates a daily brief for a project and adds its related events and insights as briefing items.
+
+-- TRANSACTION 3: Generate today's daily brief with its items
 BEGIN;
+DO $$
+DECLARE
+    v_project BIGINT;
+    v_brief   BIGINT;
+    v_event   BIGINT;
+    v_insight BIGINT;
+BEGIN
+    SELECT project_id INTO STRICT v_project FROM project
+    WHERE project_name = 'Daily Brief';
+    SELECT event_id INTO STRICT v_event FROM activity_event
+    WHERE external_event_id = 'abc001';
+    SELECT insight_id INTO STRICT v_insight FROM insight
+    WHERE project_id = v_project
+      AND description = 'Login feature has been implemented';
 
-WITH new_brief AS (
-    INSERT INTO daily_brief (
-        project_id,
-        generated_for_date,
-        summary,
-        status
-    )
-    SELECT
-        project_id,
-        CURRENT_DATE,
-        'Daily progress summary: dashboard improvements and project activity.',
-        'generated'
-    FROM project
-    WHERE project_name = 'Daily Brief'
-
+    INSERT INTO daily_brief (project_id, generated_for_date, summary, status)
+    VALUES (v_project, CURRENT_DATE,
+            'Daily progress summary: dashboard improvements and project activity.',
+            'generated')
     ON CONFLICT (project_id, generated_for_date)
-    DO UPDATE SET
-        summary = EXCLUDED.summary,
-        status = EXCLUDED.status
+    DO UPDATE SET summary = EXCLUDED.summary, status = EXCLUDED.status
+    RETURNING brief_id INTO v_brief;
 
-    RETURNING brief_id
-),
-
-new_items AS (
-    INSERT INTO briefing_item (
-        brief_id,
-        event_id,
-        insight_id,
-        item_order,
-        narrative
-    )
-    SELECT
-        b.brief_id,
-        1,
-        NULL,
-        1,
-        'A new login feature was committed to the repository.'
-    FROM new_brief b
-
-    UNION ALL
-
-    SELECT
-        b.brief_id,
-        NULL,
-        1,
-        2,
-        'Login feature implementation was identified as project progress.'
-    FROM new_brief b
-
+    INSERT INTO briefing_item (brief_id, event_id, insight_id, item_order, narrative)
+    VALUES
+        (v_brief, v_event, NULL, 1,
+         'A new login feature was committed to the repository.'),
+        (v_brief, NULL, v_insight, 2,
+         'Login feature implementation was identified as project progress.')
     ON CONFLICT (brief_id, item_order)
-    DO UPDATE SET
-        event_id = EXCLUDED.event_id,
-        insight_id = EXCLUDED.insight_id,
-        narrative = EXCLUDED.narrative
-
-    RETURNING item_id, brief_id, item_order
-)
-
-SELECT *
-FROM new_items
-ORDER BY item_order;
-
+    DO UPDATE SET event_id = EXCLUDED.event_id,
+                  insight_id = EXCLUDED.insight_id,
+                  narrative = EXCLUDED.narrative;
+END $$;
 COMMIT;
 
--- Transaction 4
--- Creating an insight and associating supporting events
--- Creates a new project insight and links it to the relevant activity events.
+
+-- TRANSACTION 4: Create an insight and link its supporting events
 BEGIN;
+DO $$
+DECLARE
+    v_project BIGINT;
+    v_insight BIGINT;
+    v_commit  BIGINT;
+    v_message BIGINT;
+    v_text    TEXT := 'Transaction demo: dashboard development progress identified [TX4-20261225]';
+BEGIN
+    IF EXISTS (SELECT 1 FROM insight WHERE description = v_text) THEN
+        RAISE NOTICE 'Demo insight already exists. Skipping.';
+        RETURN;
+    END IF;
 
-WITH new_insight AS (
-    INSERT INTO insight (
-        project_id,
-        insight_type,
-        description,
-        confidence_score,
-        status
-    )
-    SELECT
-        project_id,
-        'progress',
-        'Transaction demo: dashboard development progress identified [TX4-20261225]',
-        0.950,
-        'open'
-    FROM project
-    WHERE project_name = 'Daily Brief'
-    RETURNING insight_id
-),
+    SELECT project_id INTO STRICT v_project FROM project
+    WHERE project_name = 'Daily Brief';
+    -- both events belong to the Daily Brief project
+    SELECT event_id INTO STRICT v_commit FROM activity_event
+    WHERE external_event_id = 'abc001';
+    SELECT event_id INTO STRICT v_message FROM activity_event
+    WHERE external_event_id = '2026-11-01 10:00:00';
 
-linked_events AS (
-    INSERT INTO insight_event (
-        insight_id,
-        event_id
-    )
-    SELECT
-        i.insight_id,
-        e.event_id
-    FROM new_insight i
-    CROSS JOIN (
-        VALUES (1::BIGINT), (2::BIGINT)
-    ) AS e(event_id)
-    RETURNING insight_id, event_id
-)
+    INSERT INTO insight
+        (project_id, insight_type, description, confidence_score, status)
+    VALUES
+        (v_project, 'progress', v_text, 0.950, 'open')
+    RETURNING insight_id INTO v_insight;
 
-SELECT *
-FROM linked_events;
-
+    INSERT INTO insight_event (insight_id, event_id)
+    VALUES (v_insight, v_commit), (v_insight, v_message);
+END $$;
 COMMIT;
 
--- Transaction 5
--- Resolving an insight
--- Resolves an existing insight by updating its status and recording the resolution timestamp.
-BEGIN;
 
+-- TRANSACTION 5: Resolve an insight
+BEGIN;
 UPDATE insight
-SET
-    status = 'resolved',
+SET status = 'resolved',
     resolved_at = CURRENT_TIMESTAMP
 WHERE description =
-    'Transaction demo: dashboard development progress identified [TX4-20261225]'
-AND status <> 'resolved'
-RETURNING
-    insight_id,
-    insight_type,
-    description,
-    status,
-    resolved_at;
-
+      'Transaction demo: dashboard development progress identified [TX4-20261225]'
+  AND status <> 'resolved'
+RETURNING insight_id, status, resolved_at;
 COMMIT;
+
+
+-- TRANSACTION 6: Partial and full rollback
+BEGIN;
+UPDATE project SET description = 'Temporary description'
+WHERE project_name = 'Daily Brief';
+
+SAVEPOINT before_archive;
+
+UPDATE project SET status = 'archived'
+WHERE project_name = 'Daily Brief';
+
+-- undoes only the status change
+ROLLBACK TO SAVEPOINT before_archive;
+
+SELECT status, description FROM project
+WHERE project_name = 'Daily Brief';
+
+-- undoes everything else
+ROLLBACK;
