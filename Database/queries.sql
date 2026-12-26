@@ -225,7 +225,7 @@ ORDER BY activity_week, p.project_name, platform;
 
 
 -- =====================================================
--- 11. PROJECTS PERFORMING ABOVE COMPANY AVERAGE
+-- 11 PROJECTS PERFORMING ABOVE COMPANY AVERAGE
 -- =====================================================
 
 -- Get the total activities for each project on the selected date
@@ -278,8 +278,9 @@ ORDER BY total_activities DESC;
 
 
 
+
 -- =====================================================
--- 12. PROJECTS THAT HAVE RECENTLY BECOME INACTIVE
+-- 12 PROJECTS THAT HAVE RECENTLY BECOME INACTIVE
 -- =====================================================
 
 -- Find projects that were active last week
@@ -309,8 +310,8 @@ WHERE p.project_id IN (
     WHERE ep2.event_id IN (
         SELECT ae2.event_id
         FROM activity_event ae2
-        WHERE ae2."timestamp" >= CURRENT_DATE - INTERVAL '14 days'
-          AND ae2."timestamp" < CURRENT_DATE - INTERVAL '7 days'
+        WHERE ae2."timestamp" >= %s - INTERVAL '14 days'
+          AND ae2."timestamp" < %s - INTERVAL '7 days'
     )
 )
 
@@ -322,13 +323,13 @@ AND NOT EXISTS (
         ON ep3.event_id = ae3.event_id
 
     WHERE ep3.project_id = p.project_id
-      AND ae3."timestamp" >= CURRENT_DATE - INTERVAL '7 days'
-      AND ae3."timestamp" < CURRENT_DATE + INTERVAL '1 day'
+      AND ae3."timestamp" >= %s - INTERVAL '7 days'
+      AND ae3."timestamp" < %s + INTERVAL '1 day'
 )
 
 -- Count activities only from the previous week
-AND ae."timestamp" >= CURRENT_DATE - INTERVAL '14 days'
-AND ae."timestamp" < CURRENT_DATE - INTERVAL '7 days'
+AND ae."timestamp" >= %s - INTERVAL '14 days'
+AND ae."timestamp" < %s - INTERVAL '7 days'
 
 -- Group results by project
 GROUP BY
