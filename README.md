@@ -66,3 +66,56 @@ The_Daily_Brief-main/
 ```
 
 ---
+
+## Database Overview
+
+Although the course brief suggests MySQL, PostgreSQL (hosted on Neon) was used with instructor approval to support PL/pgSQL functions, deferred constraint triggers, and partial indexes.
+
+### Schema (20 Tables)
+
+- **Core Entities:** `user`, `project`, `workspace`, `repository`, `external_account`, `channel`, `activity_event`
+- **Associative Tables:** `project_member`, `workspace_member`, `project_repository`, `project_channel`, `event_project`, `insight_event`
+- **Platform-Specific Details:** `github_commit_detail`, `slack_thread`, `slack_message_detail`
+- **Analysis & Reporting:** `activity_relationship`, `insight`, `daily_brief`, `briefing_item`
+
+### Views (`Database/views.sql`)
+
+- `activity_details_view` — Joins `project`, `event_project`, and `activity_event`, deriving the source (`github`, `slack`, or `unknown`) from `event_type`.
+- `slack_decisions_view` — Joins `insight`, `project`, `insight_event`, and `activity_event` to return decision-type insights linked to Slack messages.
+
+### Stored Functions (`Database/functions.sql`)
+
+- `get_project_activity_summary(p_project_id, p_start_date, p_end_date)` — Validates inputs and returns total activities, GitHub commit counts, and Slack message counts for a project over an inclusive date range.
+- `get_daily_brief_details(p_project_id, p_report_date)` — Validates inputs and returns the daily briefing with its ordered `briefing_item` entries, linked activities, and linked insights using `LEFT JOIN`s.
+
+### Triggers (`Database/triggers.sql`)
+
+- **Activity Source Validation (`validate_activity_source`)** — Attached as three deferred constraint triggers (`check_activity_source`, `check_github_activity_source`, `check_slack_activity_source`) on `activity_event`, `github_commit_detail`, and `slack_message_detail`. Verifies that GitHub events only have GitHub detail rows and Slack events only have Slack detail rows.
+- **Briefing Item Project Validation (`validate_briefing_item_project`)** — Attached as a `BEFORE INSERT OR UPDATE` trigger (`check_briefing_item_project`) on `briefing_item`. Ensures every briefing item references at least one event or insight and that the referenced record belongs to the same project as the parent `daily_brief`.
+
+### Indexes (`Database/indexes.sql`)
+
+- `idx_activity_event_timestamp` on `activity_event("timestamp")`
+- `idx_event_project_project` on `event_project(project_id, event_id)`
+- `idx_daily_brief_date` on `daily_brief(generated_for_date)`
+- `idx_insight_open_blockers` (partial index for open/unresolved blockers, issues, and risks)
+- `idx_insight_decisions` (partial index for decision insights by `project_id`)
+
+### SQL Queries (`Database/queries.sql`)
+
+The project includes 12 SQL queries covering KPIs, daily/weekly trends, project-wise activity, GitHub commit metrics, Slack decisions, open blockers, daily briefing details, above-average project activity (subquery + `HAVING`), and recently inactive projects (nested subquery + `NOT EXISTS`). Queries 1–10 power the Streamlit dashboard, while Queries 11 and 12 handle analytical comparisons.
+
+### Transactions (`Database/transactions.sql`)
+
+Includes 6 atomic multi-table transaction scripts: inserting a Slack message with thread/project links, recording a GitHub commit with details, upserting a daily brief with items, creating an insight with supporting events, resolving an insight, and demonstrating `SAVEPOINT` partial and full rollbacks.
+
+---
+
+## Tech Stack
+
+- **Database:** PostgreSQL (Neon), DBeaver Community Edition
+- **Backend & Integrations:** Python, FastAPI, Uvicorn, `slack-sdk`, `requests`, `pydantic`, `groq`
+- **Frontend:** Streamlit, Plotly, Pandas, NumPy, `psycopg2-binary`, `python-dotenv`
+- **Testing:** `pytest`
+
+---
