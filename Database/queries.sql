@@ -221,3 +221,119 @@ GROUP BY
         ELSE 'unknown'
     END
 ORDER BY activity_week, p.project_name, platform;
+
+
+
+-- =====================================================
+-- 11. PROJECTS PERFORMING ABOVE COMPANY AVERAGE
+-- =====================================================
+
+-- Get the total activities for each project on the selected date
+SELECT
+    p.project_id,
+    p.project_name,
+    COUNT(ae.event_id) AS total_activities
+
+FROM project p
+
+-- Connect projects with their events
+LEFT JOIN event_project ep
+    ON p.project_id = ep.project_id
+
+-- Get activities recorded on the selected date
+LEFT JOIN activity_event ae
+    ON ep.event_id = ae.event_id
+    AND ae."timestamp" >= %s
+    AND ae."timestamp" < (%s + INTERVAL '1 day')
+
+-- Group activities by project
+GROUP BY p.project_id, p.project_name
+
+-- Show projects with activities above the average
+HAVING COUNT(ae.event_id) > (
+    SELECT AVG(total_activities)
+    FROM (
+        -- Calculate the total activities for every project
+        SELECT
+            p2.project_id,
+            COUNT(ae2.event_id) AS total_activities
+
+        FROM project p2
+
+        LEFT JOIN event_project ep2
+            ON p2.project_id = ep2.project_id
+
+        LEFT JOIN activity_event ae2
+            ON ep2.event_id = ae2.event_id
+            AND ae2."timestamp" >= %s
+            AND ae2."timestamp" < (%s + INTERVAL '1 day')
+
+        GROUP BY p2.project_id
+
+    ) AS project_activity
+)
+
+-- Display projects with the highest activity first
+ORDER BY total_activities DESC;
+
+
+
+-- =====================================================
+-- 12. PROJECTS THAT HAVE RECENTLY BECOME INACTIVE
+-- =====================================================
+
+-- Find projects that were active last week
+-- but have had no activity in the current week.
+SELECT
+    p.project_id,
+    p.project_name,
+    COUNT(ae.event_id) AS previous_week_activities,
+    MAX(ae."timestamp") AS last_activity_date
+
+FROM project p
+
+-- Connect projects with their events
+JOIN event_project ep
+    ON p.project_id = ep.project_id
+
+-- Get the activity details of those events
+JOIN activity_event ae
+    ON ep.event_id = ae.event_id
+
+-- Find projects that had activity between 7 and 14 days ago
+WHERE p.project_id IN (
+    SELECT ep2.project_id
+    FROM event_project ep2
+
+    -- Find events recorded during the previous week
+    WHERE ep2.event_id IN (
+        SELECT ae2.event_id
+        FROM activity_event ae2
+        WHERE ae2."timestamp" >= CURRENT_DATE - INTERVAL '14 days'
+          AND ae2."timestamp" < CURRENT_DATE - INTERVAL '7 days'
+    )
+)
+
+-- Exclude projects that had activity in the latest 7 days
+AND NOT EXISTS (
+    SELECT 1
+    FROM event_project ep3
+    JOIN activity_event ae3
+        ON ep3.event_id = ae3.event_id
+
+    WHERE ep3.project_id = p.project_id
+      AND ae3."timestamp" >= CURRENT_DATE - INTERVAL '7 days'
+      AND ae3."timestamp" < CURRENT_DATE + INTERVAL '1 day'
+)
+
+-- Count activities only from the previous week
+AND ae."timestamp" >= CURRENT_DATE - INTERVAL '14 days'
+AND ae."timestamp" < CURRENT_DATE - INTERVAL '7 days'
+
+-- Group results by project
+GROUP BY
+    p.project_id,
+    p.project_name
+
+-- Show projects with the oldest last activity first
+ORDER BY last_activity_date ASC;
