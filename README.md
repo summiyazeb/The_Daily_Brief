@@ -119,3 +119,136 @@ Includes 6 atomic multi-table transaction scripts: inserting a Slack message wit
 - **Testing:** `pytest`
 
 ---
+
+
+## Setup & Installation
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/summiyazeb/The_Daily_Brief.git
+cd The_Daily_Brief-main
+```
+
+### 2. Create a Virtual Environment & Install Dependencies
+
+```bash
+python -m venv venv
+# Windows
+venv\Scripts\activate
+# macOS / Linux
+source venv/bin/activate
+```
+
+Install dependencies for the components you want to run:
+
+```bash
+# Streamlit frontend
+pip install -r frontend_req.txt
+
+# FastAPI backend
+pip install -r backend_requirement.txt
+
+# Slack integration module
+pip install -r OurSlack/requirements.txt
+# (Optional, for running tests)
+pip install -r OurSlack/requirements-dev.txt
+```
+
+### 3. Configure Environment Variables
+
+Copy `.env.example` to `.env` in the project root and fill in your credentials:
+
+```env
+DATABASE_URL=postgresql://<user>:<password>@<host>/<dbname>?sslmode=require
+SLACK_BOT_TOKEN=
+SLACK_CHANNEL_IDS=
+GITHUB_TOKEN=
+GROQ_API_KEY=
+GROQ_MODEL=openai/gpt-oss-20b
+LOG_LEVEL=INFO
+```
+
+*(Note: `DATABASE_URL` is required by `frontend_db_demo.py` and `app.py` to connect to PostgreSQL. If `DATABASE_URL` is not set, the dashboard falls back to built-in demo data.)*
+
+### 4. Set Up the PostgreSQL Database
+
+Run the SQL scripts in `Database/` against your PostgreSQL instance (via DBeaver or `psql`) in the following order:
+
+```bash
+psql "$DATABASE_URL" -f Database/schema.sql
+psql "$DATABASE_URL" -f Database/views.sql
+psql "$DATABASE_URL" -f Database/functions.sql
+psql "$DATABASE_URL" -f Database/triggers.sql
+psql "$DATABASE_URL" -f Database/indexes.sql
+psql "$DATABASE_URL" -f Database/sample_data.sql
+```
+
+You can then run `Database/queries.sql` or `Database/transactions.sql` to test the reporting queries and transaction workflows.
+
+---
+
+## Running the Application
+
+### Streamlit Dashboard (Database-Connected)
+
+From the repository root:
+
+```bash
+streamlit run frontend_db_demo.py
+```
+
+The dashboard includes:
+- **Analytics Overview:** Signal KPIs, activity by project, GitHub vs. Slack breakdown, weekday/hour heatmap, and active projects table.
+- **Synthesized Briefings:** Daily briefing items with linked activities and insight categories.
+- **Risks & Decisions:** Unresolved blockers/risks and key Slack decisions.
+- **Expandable Verification Panels:** Raw results for Queries 1–10 and live outputs from `get_project_activity_summary()` and `get_daily_brief_details()`.
+
+### FastAPI Backend (GitHub & Slack API)
+
+From the `Git_Analyzer/` directory:
+
+```bash
+cd Git_Analyzer
+uvicorn main:app --reload
+```
+
+Available endpoints:
+- `GET /api/dashboard?owner=<owner>&repo=<repo>&ai=true`
+- `GET /api/slack`
+- `GET /api/slack-feed`
+
+### Standalone Slack Extractor
+
+From the `OurSlack/` directory:
+
+```bash
+cd OurSlack
+python main.py
+```
+
+---
+
+## Running Tests
+
+Unit tests are written with `pytest` for both `Git_Analyzer` and `OurSlack`:
+
+```bash
+# Run Git_Analyzer tests
+pytest Git_Analyzer/tests
+
+# Run OurSlack tests
+cd OurSlack
+pytest tests
+```
+
+---
+
+## Team
+
+| Name | Registration No. |
+| :--- | :--- |
+| Urooj Fatima | 552981 |
+| Heeba Aamir | 540093 |
+| Areeba Saeed | 540199 |
+| Summiya Aurangzeb | 546507 |
