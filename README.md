@@ -126,7 +126,7 @@ Includes 6 atomic multi-table transaction scripts: inserting a Slack message wit
 ### 1. Clone the Repository
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/summiyazeb/The_Daily_Brief.git
 cd The_Daily_Brief-main
 ```
 
